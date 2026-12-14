@@ -29,6 +29,10 @@ pub enum GmailError {
     /// access, or it expired): connect again.
     #[error("Gmail needs to be connected again")]
     NeedsReconnect,
+    /// The mailbox isn't the Google account the user signed in to gyres
+    /// with. gyres only reads a user's own mailbox.
+    #[error("connect the Gmail account you signed in with")]
+    WrongMailbox,
     /// Google rejected a request.
     #[error("Google request failed")]
     Provider(Box<dyn std::error::Error + Send + Sync>),
@@ -80,6 +84,27 @@ pub struct GmailAccount {
     /// Google stopped accepting the refresh token: the user must connect
     /// again before gyres can read the mailbox.
     pub needs_reconnect: bool,
+    /// The mailbox isn't the signed-in user's own Google account (connected
+    /// before gyres checked): it can't be read, only disconnected.
+    pub wrong_account: bool,
+}
+
+/// The signed-in gyres user, as the Gmail routes know them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GmailUser {
+    /// The gyres user id.
+    pub id: Uuid,
+    /// The address they signed in to gyres with (from Google). The only
+    /// mailbox they may connect.
+    pub email: String,
+}
+
+impl GmailUser {
+    /// Whether `mailbox` is this user's own address. Google returns both
+    /// in the same form; case is ignored.
+    pub fn owns(&self, mailbox: &str) -> bool {
+        self.email.trim().eq_ignore_ascii_case(mailbox.trim())
+    }
 }
 
 /// A connected mailbox with its refresh token, as kept by the store.

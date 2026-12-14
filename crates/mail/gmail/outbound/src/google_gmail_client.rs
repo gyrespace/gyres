@@ -229,7 +229,7 @@ impl GoogleGmailClient {
 impl GmailOAuthClient for GoogleGmailClient {
     type Err = GmailClientError;
 
-    fn authorization_url(&self, state: &str, pkce_challenge: &str) -> String {
+    fn authorization_url(&self, state: &str, pkce_challenge: &str, login_hint: &str) -> String {
         let mut url = self.endpoints.authorization.clone();
         url.query_pairs_mut().extend_pairs([
             ("client_id", self.client_id.as_str()),
@@ -242,6 +242,9 @@ impl GmailOAuthClient for GoogleGmailClient {
             ("access_type", "offline"),
             // Always show consent, so Google always issues a refresh token.
             ("prompt", "consent"),
+            // The user's own account, pre-selected on Google's chooser
+            // (gyres refuses any other mailbox at the callback anyway).
+            ("login_hint", login_hint),
             ("state", state),
             ("code_challenge", pkce_challenge),
             ("code_challenge_method", "S256"),
@@ -523,7 +526,8 @@ mod tests {
             "http://localhost:3000/api/gmail/callback".into(),
         )
         .unwrap();
-        let url = reqwest::Url::parse(&client.authorization_url("st", "ch")).unwrap();
+        let url =
+            reqwest::Url::parse(&client.authorization_url("st", "ch", "ada@gmail.test")).unwrap();
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
 
         assert_eq!(url.host_str(), Some("accounts.google.com"));
@@ -533,6 +537,7 @@ mod tests {
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["code_challenge"], "ch");
         assert_eq!(q["state"], "st");
+        assert_eq!(q["login_hint"], "ada@gmail.test");
         assert_eq!(
             q["redirect_uri"],
             "http://localhost:3000/api/gmail/callback"

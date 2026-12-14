@@ -12,6 +12,8 @@ const GMAIL_MESSAGES: Record<string, string> = {
   not_granted: "Gmail wasn't connected: the Gmail permission was unticked on Google's screen.",
   no_refresh_token: "Google didn't allow ongoing access. Please try connecting again.",
   invalid_state: "That connect link expired. Please try again.",
+  wrong_account:
+    "That's a different Google account. gyres only reads your own mailbox: connect the Gmail account you signed in with.",
   not_signed_in: "Sign in first, then connect Gmail.",
   google_error: "Connecting Gmail failed at Google. Please try again.",
   server_error: "Something went wrong on our side. Please try again.",
@@ -85,7 +87,13 @@ export default function GmailCard(props: { notice: { text: string; error: boolea
                     Connect again
                   </a>
                 </Show>
-                <Show when={!mailbox().needs_reconnect}>
+                <Show when={mailbox().wrong_account}>
+                  <p class="error" role="alert">
+                    This mailbox isn't the Google account you signed in with, so gyres won't show it.
+                    Disconnect it, then connect your own Gmail.
+                  </p>
+                </Show>
+                <Show when={!mailbox().needs_reconnect && !mailbox().wrong_account}>
                   <Inbox onReconnectNeeded={refetch} />
                 </Show>
                 <button onClick={handleDisconnect} disabled={busy()}>

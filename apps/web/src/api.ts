@@ -49,7 +49,14 @@ export const GOOGLE_SIGN_IN_URL = "/api/auth/google/start";
 /** The user's connected Gmail mailbox. */
 export type GmailAccount =
   | { connected: false }
-  | { connected: true; email: string; connected_at: string; needs_reconnect: boolean };
+  | {
+      connected: true;
+      email: string;
+      connected_at: string;
+      needs_reconnect: boolean;
+      /** Not the Google account the user signed in with: never read, only disconnected. */
+      wrong_account: boolean;
+    };
 
 /** Where the browser goes to connect Gmail (a full-page navigation). */
 export const GMAIL_CONNECT_URL = "/api/gmail/connect";
