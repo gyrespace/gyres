@@ -1,6 +1,6 @@
 import { createResource, createSignal, Match, Show, Switch } from "solid-js";
 
-import { fetchCurrentUser, fetchGreeting, GOOGLE_SIGN_IN_URL, signOut } from "./api";
+import { fetchCurrentUser, fetchGreeting, gmailAvailable, GOOGLE_SIGN_IN_URL, signOut } from "./api";
 import GmailCard, { takeGmailNotice } from "./GmailCard";
 
 /** Messages for the `auth_error` the sign-in callback redirects with. */
@@ -28,6 +28,10 @@ function takeAuthError(): string | null {
 export default function App() {
   const authError = takeAuthError();
   const gmailNotice = takeGmailNotice();
+  const [offersGmail] = createResource(gmailAvailable);
+  const [importGmail, setImportGmail] = createSignal(false);
+  // With the box ticked, signing up goes straight on to Google's Gmail consent.
+  const signInUrl = () => (importGmail() ? `${GOOGLE_SIGN_IN_URL}?then=gmail` : GOOGLE_SIGN_IN_URL);
   const [user, { refetch: refetchUser }] = createResource(fetchCurrentUser);
 
   const handleSignOut = async () => {
@@ -67,7 +71,24 @@ export default function App() {
           </Match>
           <Match when={user() === null}>
             <p>Create your gyre account with Google.</p>
-            <a class="google-button" href={GOOGLE_SIGN_IN_URL}>
+            <Show when={offersGmail()}>
+              <label class="import-choice">
+                <input
+                  type="checkbox"
+                  checked={importGmail()}
+                  onChange={(e) => setImportGmail(e.currentTarget.checked)}
+                />
+                <span>
+                  <strong>Also import my Gmail emails</strong>
+                  <span class="hint">
+                    After you sign in, Google will ask you to let gyres read your mail and change its labels
+                    (trash, star, read or unread). gyres never deletes mail permanently or sends mail, and
+                    keeps what it stores encrypted. You can also do this later, or disconnect any time.
+                  </span>
+                </span>
+              </label>
+            </Show>
+            <a class="google-button" href={signInUrl()}>
               <GoogleLogo />
               Sign up with Google
             </a>

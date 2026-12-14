@@ -187,8 +187,14 @@ its SHA-256 hash. Details are in
 
 ## Connecting Gmail
 
-Off unless `GMAIL_ENABLED=true`. When it's on, a signed-in user can connect
-their Gmail mailbox from the home page. That's a separate step from signing
+Off unless `GMAIL_ENABLED=true`. When it's on, users are asked at sign-up:
+the sign-up card has **Also import my Gmail emails** (unticked by default).
+Ticked, "Sign up with Google" signs them in and then goes straight on to
+Google's Gmail consent (`/api/auth/google/start?then=gmail`; after signing
+in, the callback continues to `/api/gmail/connect`). The two consents stay
+separate, so sign-in never carries the Gmail scope, and a user can accept one
+and decline the other. Anyone who didn't tick it can connect later from the
+home page. That's a separate step from signing
 in: sign-in still asks Google only for `openid email profile`.
 
 **What is requested:** one scope, `https://www.googleapis.com/auth/gmail.modify`.

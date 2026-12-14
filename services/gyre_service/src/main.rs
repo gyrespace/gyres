@@ -146,7 +146,11 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
         )
         .nest(
             "/auth",
-            auth_inbound::axum_router::router(auth_service, secure_cookies),
+            auth_inbound::axum_router::router(
+                auth_service,
+                secure_cookies,
+                config.gmail_enabled.then_some("/api/gmail/connect"),
+            ),
         )
         // Unknown API paths get a JSON 404 rather than the web app.
         .fallback(|| async {

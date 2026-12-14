@@ -204,7 +204,13 @@ async fn callback<S: GmailService, U: SessionUsers>(
 
     let user_id = match signed_in(&state, &jar).await {
         Ok(Some(user_id)) => user_id,
-        Ok(None) => return (jar, back_to_app("gmail_error=not_signed_in")).into_response(),
+        Ok(None) => {
+            tracing::info!(
+                has_session_cookie = jar.get(SESSION_COOKIE).is_some(),
+                "Gmail callback without a valid session"
+            );
+            return (jar, back_to_app("gmail_error=not_signed_in")).into_response();
+        }
         Err(error) => {
             tracing::error!(?error, "session lookup failed");
             return (jar, back_to_app("gmail_error=server_error")).into_response();
@@ -215,9 +221,23 @@ async fn callback<S: GmailService, U: SessionUsers>(
         tracing::info!(%error, "Gmail access was not granted at Google");
         return (jar, back_to_app("gmail_error=access_denied")).into_response();
     }
+    // Which pieces are missing, never their values.
+    let present = (
+        query.code.is_some(),
+        query.state.is_some(),
+        issued_state.is_some(),
+        pkce_verifier.is_some(),
+    );
     let (Some(code), Some(returned_state), Some(issued_state), Some(pkce_verifier)) =
         (query.code, query.state, issued_state, pkce_verifier)
     else {
+        tracing::info!(
+            code = present.0,
+            state = present.1,
+            state_cookie = present.2,
+            verifier_cookie = present.3,
+            "Gmail callback is missing the code, state or connect cookies"
+        );
         return (jar, back_to_app("gmail_error=invalid_state")).into_response();
     };
 
@@ -230,7 +250,10 @@ async fn callback<S: GmailService, U: SessionUsers>(
     let outcome = match state.service.complete_connect(user_id, callback).await {
         Ok(_) => "gmail=connected",
         Err(error) => match error {
-            GmailError::InvalidState => "gmail_error=invalid_state",
+            GmailError::InvalidState => {
+                tracing::info!("Gmail callback state didn't match the one issued");
+                "gmail_error=invalid_state"
+            }
             GmailError::ScopeNotGranted => "gmail_error=not_granted",
             GmailError::NoRefreshToken => "gmail_error=no_refresh_token",
             GmailError::Provider(source) => {
