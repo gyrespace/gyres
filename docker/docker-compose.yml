@@ -1,21 +1,44 @@
 # Run from the repo root with `just up` (needs a .env file; see .env.example).
+# nginx is the only public entry point; it proxies to gyre, which uses db.
 # Project and image are named "gyres" so they don't clash with the separate
 # "gyre" compose project and gyre:latest image on this machine.
 name: gyres
 
 services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${GYRE_HOST_PORT:-8080}:80"
+    environment:
+      # Google sign-in steps per visitor address, for start and callback
+      # separately: a steady rate, plus a burst allowed at once.
+      SIGN_IN_RATE: ${SIGN_IN_RATE:-10r/m}
+      SIGN_IN_BURST: ${SIGN_IN_BURST:-10}
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      gyre:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   gyre:
     build:
       context: ..
       dockerfile: docker/Dockerfile
     image: gyres-service:latest
-    ports:
-      - "${GYRE_HOST_PORT:-8080}:3000"
+    # Not published: only nginx reaches it, on the compose network.
+    expose:
+      - "3000"
     environment:
       RUST_LOG: ${RUST_LOG:-info}
       DATABASE_URL: postgres://gyre:gyre@db:5432/gyre
-      # Must match the browser's address, and the redirect URI registered in
-      # Google Cloud: <PUBLIC_URL>/api/auth/google/callback
+      # The address the browser uses (nginx's). Must match the redirect URI
+      # registered in Google Cloud: <PUBLIC_URL>/api/auth/google/callback
       PUBLIC_URL: http://localhost:${GYRE_HOST_PORT:-8080}
     # Google OAuth credentials, kept outside the repo so they can't be
     # committed or copied into the image. Don't also set them under
