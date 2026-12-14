@@ -20,7 +20,7 @@ pub struct GreetQuery {
 }
 
 /// A greeting for `name`.
-#[tracing::instrument(skip_all, err)]
+#[tracing::instrument(skip_all)]
 pub async fn handler<S: GreetingService>(
     State(state): State<GreetingRouterState<S>>,
     Query(query): Query<GreetQuery>,

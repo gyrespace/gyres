@@ -4,10 +4,16 @@
 
 use std::{path::Path, sync::Arc};
 
+use auth_core::service::{AuthServiceImpl, DEFAULT_SESSION_TTL};
+use auth_outbound::{
+    google_oauth_client::GoogleOAuthHttpClient, pg_session_repo::PgSessionRepo,
+    pg_user_repo::PgUserRepo,
+};
 use axum::{Json, Router, http::StatusCode, routing::get};
 use greeting_core::service::GreetingServiceImpl;
 use greeting_outbound::static_template_repo::StaticGreetingTemplateRepo;
 use gyre_config::Config;
+use gyre_db::PgPool;
 use model_error_response::ErrorResponse;
 use serde::Serialize;
 use tower_http::{
@@ -17,31 +23,60 @@ use tower_http::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // A .env file is optional (Docker passes real environment variables),
+    // but one that exists and cannot be read is an error.
+    if let Err(error) = dotenvy::dotenv()
+        && !error.not_found()
+    {
+        return Err(error.into());
+    }
+
     gyre_entrypoint::init_tracing();
 
     let config = Config::from_env()?;
-    let app = app(&config.static_dir);
+
+    let pool = gyre_db::connect(&config.database_url).await?;
+    gyre_db::migrate(&pool).await?;
+
+    let app = app(&config, pool)?;
 
     gyre_entrypoint::serve(config.addr, app).await?;
     Ok(())
 }
 
-fn app(static_dir: &Path) -> Router {
-    Router::new()
-        .nest("/api", api())
-        .fallback_service(web_app(static_dir))
-        .layer(TraceLayer::new_for_http())
+fn app(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Error>> {
+    Ok(Router::new()
+        .nest("/api", api(config, pool)?)
+        .fallback_service(web_app(&config.static_dir))
+        .layer(TraceLayer::new_for_http()))
 }
 
 /// Every API route. Add a family's router here when it is created.
-fn api() -> Router {
+fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Error>> {
     let greeting_service = GreetingServiceImpl::new(StaticGreetingTemplateRepo::default());
 
-    Router::new()
+    let google = GoogleOAuthHttpClient::new(
+        config.google.client_id.clone(),
+        config.google.client_secret.clone(),
+        format!("{}/api/auth/google/callback", config.public_url),
+    )?;
+    let auth_service = AuthServiceImpl::new(
+        google,
+        PgUserRepo::new(pool.clone()),
+        PgSessionRepo::new(pool),
+        DEFAULT_SESSION_TTL,
+    );
+    let secure_cookies = config.public_url.starts_with("https://");
+
+    Ok(Router::new()
         .route("/health", get(health))
         .nest(
             "/greetings",
             greeting_inbound::axum_router::router(Arc::new(greeting_service)),
+        )
+        .nest(
+            "/auth",
+            auth_inbound::axum_router::router(Arc::new(auth_service), secure_cookies),
         )
         // Unknown API paths get a JSON 404 rather than the web app.
         .fallback(|| async {
@@ -49,7 +84,7 @@ fn api() -> Router {
                 message: "not found".into(),
             };
             (StatusCode::NOT_FOUND, Json(body))
-        })
+        }))
 }
 
 /// The built SolidJS app. Unknown paths get `index.html` so client-side
