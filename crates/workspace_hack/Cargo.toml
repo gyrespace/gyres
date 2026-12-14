@@ -74,7 +74,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 slab = { version = "0.4" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["follow-redirect", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["follow-redirect", "fs", "set-header", "trace"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -94,7 +94,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 slab = { version = "0.4" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["follow-redirect", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["follow-redirect", "fs", "set-header", "trace"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 cc = { version = "1", default-features = false, features = ["parallel"] }
@@ -113,7 +113,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 slab = { version = "0.4" }
 tower = { version = "0.5", default-features = false, features = ["log", "make", "retry", "timeout"] }
-tower-http = { version = "0.6", features = ["follow-redirect", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["follow-redirect", "fs", "set-header", "trace"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 cc = { version = "1", default-features = false, features = ["parallel"] }

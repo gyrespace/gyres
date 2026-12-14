@@ -12,6 +12,11 @@ pub enum ConfigError {
     /// A required variable is unset or empty.
     #[error("{0} must be set (see .env.example)")]
     Missing(&'static str),
+    /// `PUBLIC_URL` is not HTTPS and not a local address.
+    #[error(
+        "PUBLIC_URL must start with https:// (http:// is allowed only for localhost, 127.0.0.1 and [::1]): {0}"
+    )]
+    InsecurePublicUrl(String),
 }
 
 /// Runtime configuration for a gyre service.
@@ -71,6 +76,7 @@ impl Config {
             .unwrap_or_else(|_| format!("http://localhost:{port}"))
             .trim_end_matches('/')
             .to_owned();
+        check_public_url(&public_url)?;
 
         Ok(Self {
             addr,
@@ -85,9 +91,72 @@ impl Config {
     }
 }
 
+/// Session cookies are `Secure` only over HTTPS, so anything but a local
+/// address must be served over HTTPS.
+fn check_public_url(public_url: &str) -> Result<(), ConfigError> {
+    let insecure = || ConfigError::InsecurePublicUrl(public_url.to_owned());
+
+    if public_url.starts_with("https://") {
+        return Ok(());
+    }
+    let authority = public_url
+        .strip_prefix("http://")
+        .ok_or_else(insecure)?
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    // Drop the port: `[::1]:3000` keeps `[::1]`, `localhost:3000` keeps `localhost`.
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+
+    match host {
+        "localhost" | "127.0.0.1" | "::1" => Ok(()),
+        _ => Err(insecure()),
+    }
+}
+
 fn required(name: &'static str) -> Result<String, ConfigError> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(value),
         _ => Err(ConfigError::Missing(name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_public_url;
+
+    #[test]
+    fn https_is_always_allowed() {
+        assert!(check_public_url("https://gyre.example.com").is_ok());
+        assert!(check_public_url("https://203.0.113.7:8443").is_ok());
+    }
+
+    #[test]
+    fn http_is_allowed_only_for_local_addresses() {
+        for url in [
+            "http://localhost",
+            "http://localhost:3000",
+            "http://127.0.0.1:5173",
+            "http://[::1]:3000",
+        ] {
+            assert!(check_public_url(url).is_ok(), "{url} should be allowed");
+        }
+    }
+
+    #[test]
+    fn http_elsewhere_and_other_schemes_are_refused() {
+        for url in [
+            "http://gyre.example.com",
+            "http://203.0.113.7:3000",
+            "http://localhost.example.com",
+            "http://localhost@evil.example",
+            "ftp://localhost",
+            "localhost:3000",
+        ] {
+            assert!(check_public_url(url).is_err(), "{url} should be refused");
+        }
     }
 }
