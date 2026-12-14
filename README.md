@@ -35,6 +35,7 @@ docker/
   Dockerfile                       web build, Rust build, slim runtime
   docker-compose.yml               nginx + gyre + PostgreSQL
   nginx/default.conf.template      nginx: proxy, sign-in rate limits, gzip, caching
+  nginx/real-ip.sh                 visitor addresses behind a trusted proxy (TRUSTED_PROXIES)
 .env.example                       template for .env (Google credentials, local URLs)
 .config/hakari.toml                cargo-hakari settings
 justfile                           common commands
@@ -125,10 +126,20 @@ adds:
   message.
 - **gzip** for text responses.
 - **Caching:** `/assets/*` (content-hashed) for a year; everything else is
-  revalidated.
+  revalidated. A missing asset is a plain 404, never cached.
 - An access log without query strings, which can carry OAuth codes.
 
 Security headers come from gyre and pass through nginx unchanged.
+
+**Behind a reverse proxy or load balancer** (how HTTPS is added in
+production), every request reaches nginx from the proxy's address, so all
+visitors would share one sign-in budget. Set `TRUSTED_PROXIES` to the proxy's
+IPs or CIDR ranges, comma-separated (for example `10.0.0.0/8`). nginx then
+takes each visitor's address from `X-Forwarded-For`: the rightmost entry that
+isn't a trusted proxy, so entries a visitor adds themselves are ignored.
+Empty (the default) trusts nobody and ignores the header. An entry that isn't
+an IP address or CIDR range stops nginx at startup
+(`docker/nginx/real-ip.sh`).
 `just dev-api` runs without nginx and without these limits.
 
 For local development, start PostgreSQL, then run the API and the web app in

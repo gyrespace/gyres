@@ -14,8 +14,13 @@ services:
       # separately: a steady rate, plus a burst allowed at once.
       SIGN_IN_RATE: ${SIGN_IN_RATE:-10r/m}
       SIGN_IN_BURST: ${SIGN_IN_BURST:-10}
+      # Behind a reverse proxy or load balancer: its IPs or CIDR ranges, so
+      # rate limits use each visitor's address instead of the proxy's.
+      # See nginx/real-ip.sh.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     volumes:
       - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/real-ip.sh:/docker-entrypoint.d/15-real-ip.sh:ro
     depends_on:
       gyre:
         condition: service_healthy
