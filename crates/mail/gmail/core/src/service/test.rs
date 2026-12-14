@@ -187,3 +187,60 @@ fn secrets_never_show_in_debug_output() {
     let shown = format!("{:?}", crate::models::Secret("refresh-xyz".into()));
     assert!(!shown.contains("refresh-xyz"), "{shown}");
 }
+
+#[tokio::test]
+async fn listing_reads_a_page_live_with_a_fresh_access_token() {
+    let svc = granting("ada@gmail.test");
+    let user = Uuid::now_v7();
+    svc.complete_connect(user, callback("s")).await.unwrap();
+
+    let first = svc.list_messages(user, None).await.unwrap();
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.next_page_token.as_deref(), Some("p2"));
+    let last = svc.list_messages(user, Some("p2".into())).await.unwrap();
+    assert_eq!(last.next_page_token, None);
+
+    assert_eq!(
+        svc.google.pages_read(),
+        [
+            ("access-for-refresh-1".to_owned(), None, 25),
+            ("access-for-refresh-1".to_owned(), Some("p2".to_owned()), 25),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn listing_without_a_mailbox_is_not_connected() {
+    let svc = granting("ada@gmail.test");
+    assert!(matches!(
+        svc.list_messages(Uuid::now_v7(), None).await,
+        Err(GmailError::NotConnected)
+    ));
+    assert!(svc.google.pages_read().is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_refresh_token_marks_the_mailbox_for_reconnecting() {
+    let svc = GmailServiceImpl::new(
+        FakeGmailOAuthClient::granting("ada@gmail.test").rejecting_refresh(),
+        InMemoryGmailAccountRepo::default(),
+    );
+    let user = Uuid::now_v7();
+    svc.complete_connect(user, callback("s")).await.unwrap();
+
+    assert!(matches!(
+        svc.list_messages(user, None).await,
+        Err(GmailError::NeedsReconnect)
+    ));
+    assert!(svc.account(user).await.unwrap().unwrap().needs_reconnect);
+    // Marked: later reads don't call Google again until reconnected.
+    assert!(matches!(
+        svc.list_messages(user, None).await,
+        Err(GmailError::NeedsReconnect)
+    ));
+    assert!(svc.google.pages_read().is_empty());
+
+    // Connecting again clears it.
+    svc.complete_connect(user, callback("t")).await.unwrap();
+    assert!(!svc.account(user).await.unwrap().unwrap().needs_reconnect);
+}

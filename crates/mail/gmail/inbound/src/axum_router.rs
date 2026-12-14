@@ -7,6 +7,8 @@
 //!   redirects to `/?gmail=connected` or `/?gmail_error=<reason>`
 //! - `GET /account`: the connected mailbox, if any
 //! - `DELETE /account`: disconnect (delete and revoke)
+//! - `GET /messages?page_token=`: one page of the mailbox, metadata only,
+//!   read live from Gmail (nothing stored)
 
 #[cfg(test)]
 mod test;
@@ -75,6 +77,7 @@ pub fn router<S: GmailService, U: SessionUsers>(
         .route("/connect", get(connect::<S, U>))
         .route("/callback", get(callback::<S, U>))
         .route("/account", get(account::<S, U>).delete(disconnect::<S, U>))
+        .route("/messages", get(messages::<S, U>))
         .with_state(RouterState {
             service,
             users,
@@ -85,6 +88,7 @@ pub fn router<S: GmailService, U: SessionUsers>(
 /// Why a JSON request failed.
 enum ApiError {
     NotSignedIn,
+    BadPageToken,
     Gmail(GmailError),
 }
 
@@ -92,6 +96,17 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
             ApiError::NotSignedIn => (StatusCode::UNAUTHORIZED, "not signed in".to_owned()),
+            ApiError::BadPageToken => (StatusCode::BAD_REQUEST, "invalid page_token".to_owned()),
+            ApiError::Gmail(GmailError::NeedsReconnect) => {
+                (StatusCode::CONFLICT, GmailError::NeedsReconnect.to_string())
+            }
+            ApiError::Gmail(GmailError::Provider(source)) => {
+                tracing::warn!(error = %source, "Gmail request failed at Google");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "Gmail is unavailable, try again".to_owned(),
+                )
+            }
             ApiError::Gmail(GmailError::NotConnected) => {
                 (StatusCode::NOT_FOUND, GmailError::NotConnected.to_string())
             }
@@ -222,7 +237,7 @@ async fn callback<S: GmailService, U: SessionUsers>(
                 tracing::warn!(error = %source, "Gmail connect failed at Google");
                 "gmail_error=google_error"
             }
-            GmailError::NotConnected | GmailError::Internal(_) => {
+            GmailError::NotConnected | GmailError::NeedsReconnect | GmailError::Internal(_) => {
                 tracing::error!(?error, "Gmail connect failed");
                 "gmail_error=server_error"
             }
@@ -256,6 +271,45 @@ async fn account<S: GmailService, U: SessionUsers>(
         connected: account.is_some(),
         account,
     }))
+}
+
+/// `GET /messages` query.
+#[derive(Debug, Deserialize)]
+struct MessagesQuery {
+    page_token: Option<String>,
+}
+
+/// Gmail's page tokens are short and plain: refuse anything else before it
+/// goes into a request to Google.
+fn valid_page_token(token: &str) -> bool {
+    (1..=256).contains(&token.len())
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+async fn messages<S: GmailService, U: SessionUsers>(
+    State(state): State<RouterState<S, U>>,
+    Query(query): Query<MessagesQuery>,
+    jar: CookieJar,
+) -> Result<Json<gmail_core::models::MessagePage>, ApiError> {
+    let user_id = signed_in(&state, &jar)
+        .await
+        .map_err(ApiError::Gmail)?
+        .ok_or(ApiError::NotSignedIn)?;
+    if query
+        .page_token
+        .as_deref()
+        .is_some_and(|t| !valid_page_token(t))
+    {
+        return Err(ApiError::BadPageToken);
+    }
+    let page = state
+        .service
+        .list_messages(user_id, query.page_token)
+        .await
+        .map_err(ApiError::Gmail)?;
+    Ok(Json(page))
 }
 
 async fn disconnect<S: GmailService, U: SessionUsers>(

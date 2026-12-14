@@ -5,7 +5,8 @@ use std::future::Future;
 use uuid::Uuid;
 
 use crate::models::{
-    ConnectCallback, ConnectRequest, GmailAccount, GmailError, GrantedTokens, Secret, StoredAccount,
+    ConnectCallback, ConnectRequest, GmailAccount, GmailError, GrantedTokens, MessagePage, Secret,
+    StoredAccount,
 };
 
 /// Google's OAuth endpoints and Gmail's profile endpoint, for connecting.
@@ -32,6 +33,22 @@ pub trait GmailOAuthClient: Send + Sync + 'static {
 
     /// Revokes a token at Google, ending the grant.
     fn revoke(&self, token: &Secret) -> impl Future<Output = Result<(), Self::Err>> + Send;
+
+    /// A fresh access token for `refresh_token`. `Ok(None)` when Google no
+    /// longer accepts the refresh token (`invalid_grant`).
+    fn refresh_access_token(
+        &self,
+        refresh_token: &Secret,
+    ) -> impl Future<Output = Result<Option<Secret>, Self::Err>> + Send;
+
+    /// One page of the mailbox's messages, newest first, metadata only
+    /// (From, Subject, snippet, date, unread): never a message's body.
+    fn list_messages(
+        &self,
+        access_token: &Secret,
+        page_token: Option<&str>,
+        max_results: u32,
+    ) -> impl Future<Output = Result<MessagePage, Self::Err>> + Send;
 }
 
 /// Storage for connected mailboxes: one per user. Implementations encrypt
@@ -53,6 +70,12 @@ pub trait GmailAccountRepo: Send + Sync + 'static {
         &self,
         user_id: Uuid,
     ) -> impl Future<Output = Result<Option<StoredAccount>, Self::Err>> + Send;
+
+    /// Records that Google no longer accepts the user's refresh token.
+    fn mark_needs_reconnect(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<(), Self::Err>> + Send;
 
     /// Deletes the user's mailbox, returning its refresh token so it can be
     /// revoked. `None` if nothing was connected.
@@ -84,4 +107,12 @@ pub trait GmailService: Send + Sync + 'static {
     /// Disconnects: deletes the mailbox and its token, and revokes the
     /// grant at Google.
     fn disconnect(&self, user_id: Uuid) -> impl Future<Output = Result<(), GmailError>> + Send;
+
+    /// One page of the user's mailbox, read live from Gmail; nothing is
+    /// stored.
+    fn list_messages(
+        &self,
+        user_id: Uuid,
+        page_token: Option<String>,
+    ) -> impl Future<Output = Result<MessagePage, GmailError>> + Send;
 }

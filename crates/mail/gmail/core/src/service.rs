@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     models::{
-        ConnectCallback, ConnectRequest, GMAIL_MODIFY_SCOPE, GmailAccount, GmailError, Secret,
+        ConnectCallback, ConnectRequest, GMAIL_MODIFY_SCOPE, GmailAccount, GmailError, MessagePage,
+        PAGE_SIZE, Secret,
     },
     ports::{GmailAccountRepo, GmailOAuthClient, GmailService},
 };
@@ -131,6 +132,54 @@ impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailService for GmailServiceImpl
             }
             None => Err(GmailError::NotConnected),
         }
+    }
+
+    async fn list_messages(
+        &self,
+        user_id: Uuid,
+        page_token: Option<String>,
+    ) -> Result<MessagePage, GmailError> {
+        self.read_page(user_id, page_token).await
+    }
+}
+
+impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailServiceImpl<G, R> {
+    /// One page of the inbox, read live: a fresh access token from the
+    /// stored refresh token, then the page. A refresh token Google no longer
+    /// accepts is recorded, so the user is asked to connect again.
+    async fn read_page(
+        &self,
+        user_id: Uuid,
+        page_token: Option<String>,
+    ) -> Result<MessagePage, GmailError> {
+        let stored = self
+            .accounts
+            .find(user_id)
+            .await
+            .map_err(GmailError::internal)?
+            .ok_or(GmailError::NotConnected)?;
+        if stored.account.needs_reconnect {
+            return Err(GmailError::NeedsReconnect);
+        }
+
+        let Some(access_token) = self
+            .google
+            .refresh_access_token(&stored.refresh_token)
+            .await
+            .map_err(GmailError::provider)?
+        else {
+            self.accounts
+                .mark_needs_reconnect(user_id)
+                .await
+                .map_err(GmailError::internal)?;
+            tracing::warn!(user.id = %user_id, "Google no longer accepts the Gmail grant");
+            return Err(GmailError::NeedsReconnect);
+        };
+
+        self.google
+            .list_messages(&access_token, page_token.as_deref(), PAGE_SIZE)
+            .await
+            .map_err(GmailError::provider)
     }
 }
 

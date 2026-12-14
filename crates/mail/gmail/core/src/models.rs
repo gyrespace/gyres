@@ -25,6 +25,10 @@ pub enum GmailError {
     /// The user has no connected mailbox.
     #[error("no Gmail mailbox is connected")]
     NotConnected,
+    /// Google no longer accepts the stored refresh token (the user removed
+    /// access, or it expired): connect again.
+    #[error("Gmail needs to be connected again")]
+    NeedsReconnect,
     /// Google rejected a request.
     #[error("Google request failed")]
     Provider(Box<dyn std::error::Error + Send + Sync>),
@@ -122,4 +126,37 @@ pub struct ConnectCallback {
     pub issued_state: String,
     /// The PKCE verifier issued at the start of this flow.
     pub pkce_verifier: String,
+}
+
+/// Messages per page of the inbox list.
+pub const PAGE_SIZE: u32 = 25;
+
+/// One message in a list: its metadata only, never its body. Read live from
+/// Gmail and not stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MessageSummary {
+    /// Gmail's message id.
+    pub id: String,
+    /// Gmail's conversation id.
+    pub thread_id: String,
+    /// The `From` header, as sent (`Name <address>`).
+    pub from: String,
+    /// The `Subject` header.
+    pub subject: String,
+    /// Gmail's short plain-text preview (HTML entities encoded, as Gmail
+    /// sends it).
+    pub snippet: String,
+    /// When Gmail received it.
+    pub received_at: Option<DateTime<Utc>>,
+    /// Whether it has Gmail's `UNREAD` label.
+    pub unread: bool,
+}
+
+/// One page of the mailbox, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MessagePage {
+    /// The messages on this page.
+    pub messages: Vec<MessageSummary>,
+    /// Pass back to get the next page; `None` on the last one.
+    pub next_page_token: Option<String>,
 }

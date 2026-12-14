@@ -1,5 +1,6 @@
 import { createResource, createSignal, Match, Show, Switch } from "solid-js";
 
+import Inbox from "./Inbox";
 import { disconnectGmail, fetchGmailAccount, GMAIL_CONNECT_URL, type GmailAccount } from "./api";
 
 type Connected = Extract<GmailAccount, { connected: true }>;
@@ -83,6 +84,9 @@ export default function GmailCard(props: { notice: { text: string; error: boolea
                   <a class="google-button" href={GMAIL_CONNECT_URL}>
                     Connect again
                   </a>
+                </Show>
+                <Show when={!mailbox().needs_reconnect}>
+                  <Inbox onReconnectNeeded={refetch} />
                 </Show>
                 <button onClick={handleDisconnect} disabled={busy()}>
                   Disconnect Gmail

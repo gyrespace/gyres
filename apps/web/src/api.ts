@@ -72,3 +72,31 @@ export async function disconnectGmail(): Promise<void> {
   const res = await fetch("/api/gmail/account", { method: "DELETE" });
   if (!res.ok && res.status !== 404) throw new Error(await errorMessage(res));
 }
+
+/** One message in the inbox list: metadata only, read live from Gmail. */
+export type MessageSummary = {
+  id: string;
+  thread_id: string;
+  from: string;
+  subject: string;
+  /** Plain text with HTML entities encoded, as Gmail sends it. */
+  snippet: string;
+  received_at: string | null;
+  unread: boolean;
+};
+
+export type MessagePage = { messages: MessageSummary[]; next_page_token: string | null };
+
+/** Thrown when Google no longer accepts gyres' access: connect again. */
+export class GmailReconnectNeeded extends Error {}
+
+/** One page of the user's mailbox, newest first. */
+export async function fetchGmailMessages(pageToken?: string): Promise<MessagePage> {
+  const query = pageToken ? `?page_token=${encodeURIComponent(pageToken)}` : "";
+  const res = await fetch(`/api/gmail/messages${query}`);
+
+  if (res.status === 409) throw new GmailReconnectNeeded(await errorMessage(res));
+  if (!res.ok) throw new Error(await errorMessage(res));
+
+  return res.json();
+}

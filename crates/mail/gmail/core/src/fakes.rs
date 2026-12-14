@@ -6,7 +6,10 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::{
-    models::{GMAIL_MODIFY_SCOPE, GmailAccount, GrantedTokens, Secret, StoredAccount},
+    models::{
+        GMAIL_MODIFY_SCOPE, GmailAccount, GrantedTokens, MessagePage, MessageSummary, Secret,
+        StoredAccount,
+    },
     ports::{GmailAccountRepo, GmailOAuthClient},
 };
 
@@ -38,6 +41,8 @@ pub struct FakeGmailOAuthClient {
     grant: FakeGrant,
     revoked: Mutex<Vec<String>>,
     issued: Mutex<u32>,
+    refresh_rejected: bool,
+    pages_read: Mutex<Vec<(String, Option<String>, u32)>>,
 }
 
 impl FakeGmailOAuthClient {
@@ -47,6 +52,43 @@ impl FakeGmailOAuthClient {
             grant,
             revoked: Mutex::new(Vec::new()),
             issued: Mutex::new(0),
+            refresh_rejected: false,
+            pages_read: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A Google that no longer accepts any refresh token (`invalid_grant`).
+    pub fn rejecting_refresh(mut self) -> Self {
+        self.refresh_rejected = true;
+        self
+    }
+
+    /// Pages read: (access token, page token, page size).
+    pub fn pages_read(&self) -> Vec<(String, Option<String>, u32)> {
+        self.pages_read.lock().unwrap().clone()
+    }
+
+    /// The fake mailbox: page one has two messages and a next page; page
+    /// "p2" has one and is the last.
+    pub fn page(page_token: Option<&str>) -> MessagePage {
+        let message = |n: u32, unread: bool| MessageSummary {
+            id: format!("m{n}"),
+            thread_id: format!("t{n}"),
+            from: format!("Sender {n} <s{n}@example.test>"),
+            subject: format!("Subject {n}"),
+            snippet: format!("Preview {n}"),
+            received_at: None,
+            unread,
+        };
+        match page_token {
+            None => MessagePage {
+                messages: vec![message(1, true), message(2, false)],
+                next_page_token: Some("p2".to_owned()),
+            },
+            Some(_) => MessagePage {
+                messages: vec![message(3, false)],
+                next_page_token: None,
+            },
         }
     }
 
@@ -108,6 +150,27 @@ impl GmailOAuthClient for FakeGmailOAuthClient {
         self.revoked.lock().unwrap().push(token.0.clone());
         Ok(())
     }
+
+    async fn refresh_access_token(
+        &self,
+        refresh_token: &Secret,
+    ) -> Result<Option<Secret>, FakeError> {
+        Ok((!self.refresh_rejected).then(|| Secret(format!("access-for-{}", refresh_token.0))))
+    }
+
+    async fn list_messages(
+        &self,
+        access_token: &Secret,
+        page_token: Option<&str>,
+        max_results: u32,
+    ) -> Result<MessagePage, FakeError> {
+        self.pages_read.lock().unwrap().push((
+            access_token.0.clone(),
+            page_token.map(str::to_owned),
+            max_results,
+        ));
+        Ok(Self::page(page_token))
+    }
 }
 
 /// An in-memory store.
@@ -166,6 +229,13 @@ impl GmailAccountRepo for InMemoryGmailAccountRepo {
 
     async fn find(&self, user_id: Uuid) -> Result<Option<StoredAccount>, FakeError> {
         Ok(self.accounts.lock().unwrap().get(&user_id).cloned())
+    }
+
+    async fn mark_needs_reconnect(&self, user_id: Uuid) -> Result<(), FakeError> {
+        if let Some(stored) = self.accounts.lock().unwrap().get_mut(&user_id) {
+            stored.account.needs_reconnect = true;
+        }
+        Ok(())
     }
 
     async fn delete(&self, user_id: Uuid) -> Result<Option<Secret>, FakeError> {

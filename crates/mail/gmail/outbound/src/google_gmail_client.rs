@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use chrono::DateTime;
+use futures_util::future::try_join_all;
 use gmail_core::{
-    models::{GMAIL_MODIFY_SCOPE, GrantedTokens, Secret},
+    models::{GMAIL_MODIFY_SCOPE, GrantedTokens, MessagePage, MessageSummary, Secret},
     ports::GmailOAuthClient,
 };
 use reqwest::Url;
@@ -13,6 +15,7 @@ const AUTHORIZATION_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/au
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const PROFILE_ENDPOINT: &str = "https://gmail.googleapis.com/gmail/v1/users/me/profile";
 const REVOKE_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
+const MESSAGES_ENDPOINT: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 
 /// Longest wait for each request to Google.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,6 +31,9 @@ pub enum GmailClientError {
     /// An endpoint URL is malformed.
     #[error("invalid Google endpoint URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
+    /// Gmail answered with something that isn't a message id.
+    #[error("Gmail returned an unexpected message id")]
+    BadMessageId,
 }
 
 /// The endpoints the client talks to. Only tests change them.
@@ -37,6 +43,7 @@ struct Endpoints {
     token: Url,
     profile: Url,
     revoke: Url,
+    messages: Url,
 }
 
 /// Talks to Google with one OAuth client's credentials.
@@ -62,6 +69,7 @@ impl GoogleGmailClient {
                 TOKEN_ENDPOINT,
                 PROFILE_ENDPOINT,
                 REVOKE_ENDPOINT,
+                MESSAGES_ENDPOINT,
             ],
             client_id,
             client_secret,
@@ -70,7 +78,7 @@ impl GoogleGmailClient {
     }
 
     fn with_endpoints(
-        [authorization, token, profile, revoke]: [&str; 4],
+        [authorization, token, profile, revoke, messages]: [&str; 5],
         client_id: String,
         client_secret: String,
         redirect_uri: String,
@@ -85,6 +93,7 @@ impl GoogleGmailClient {
                 token: Url::parse(token)?,
                 profile: Url::parse(profile)?,
                 revoke: Url::parse(revoke)?,
+                messages: Url::parse(messages)?,
             },
             client_id,
             client_secret,
@@ -105,6 +114,116 @@ struct TokenResponse {
 #[serde(rename_all = "camelCase")]
 struct Profile {
     email_address: String,
+}
+
+#[derive(Deserialize)]
+struct RefreshResponse {
+    access_token: String,
+}
+
+#[derive(Deserialize)]
+struct OAuthErrorBody {
+    error: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageList {
+    #[serde(default)]
+    messages: Vec<MessageRef>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MessageRef {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageMetadata {
+    id: String,
+    #[serde(default)]
+    thread_id: String,
+    #[serde(default)]
+    label_ids: Vec<String>,
+    #[serde(default)]
+    snippet: String,
+    internal_date: Option<String>,
+    #[serde(default)]
+    payload: Payload,
+}
+
+#[derive(Default, Deserialize)]
+struct Payload {
+    #[serde(default)]
+    headers: Vec<Header>,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    name: String,
+    value: String,
+}
+
+impl MessageMetadata {
+    fn header(&self, name: &str) -> String {
+        self.payload
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| h.value.clone())
+            .unwrap_or_default()
+    }
+
+    fn into_summary(self) -> MessageSummary {
+        MessageSummary {
+            from: self.header("From"),
+            subject: self.header("Subject"),
+            received_at: self
+                .internal_date
+                .as_deref()
+                .and_then(|ms| ms.parse::<i64>().ok())
+                .and_then(DateTime::from_timestamp_millis),
+            unread: self.label_ids.iter().any(|l| l == "UNREAD"),
+            id: self.id,
+            thread_id: self.thread_id,
+            snippet: self.snippet,
+        }
+    }
+}
+
+impl GoogleGmailClient {
+    /// One message's metadata: From and Subject only, never the body.
+    async fn metadata(
+        &self,
+        access_token: &Secret,
+        id: &str,
+    ) -> Result<MessageSummary, GmailClientError> {
+        // Gmail ids are hex; anything else must not reach the URL path.
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(GmailClientError::BadMessageId);
+        }
+        let mut url = self.endpoints.messages.clone();
+        url.path_segments_mut()
+            .map_err(|()| GmailClientError::BadMessageId)?
+            .push(id);
+        url.query_pairs_mut()
+            .append_pair("format", "metadata")
+            .append_pair("metadataHeaders", "From")
+            .append_pair("metadataHeaders", "Subject");
+
+        let message: MessageMetadata = self
+            .http
+            .get(url)
+            .bearer_auth(access_token.expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(message.into_summary())
+    }
 }
 
 impl GmailOAuthClient for GoogleGmailClient {
@@ -182,6 +301,76 @@ impl GmailOAuthClient for GoogleGmailClient {
             .error_for_status()?;
         Ok(())
     }
+
+    async fn refresh_access_token(
+        &self,
+        refresh_token: &Secret,
+    ) -> Result<Option<Secret>, GmailClientError> {
+        let form = [
+            ("client_id", self.client_id.as_str()),
+            ("client_secret", self.client_secret.as_str()),
+            ("refresh_token", refresh_token.expose()),
+            ("grant_type", "refresh_token"),
+        ];
+        let response = self
+            .http
+            .post(self.endpoints.token.clone())
+            .form(&form)
+            .send()
+            .await?;
+
+        // A revoked or expired grant: not a failure of this request, but a
+        // reason to ask the user to connect again.
+        if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            let status_error = response.error_for_status_ref().err();
+            if let Ok(body) = response.json::<OAuthErrorBody>().await
+                && body.error == "invalid_grant"
+            {
+                return Ok(None);
+            }
+            return Err(status_error.expect("400 is an error status").into());
+        }
+
+        let refreshed: RefreshResponse = response.error_for_status()?.json().await?;
+        Ok(Some(Secret(refreshed.access_token)))
+    }
+
+    async fn list_messages(
+        &self,
+        access_token: &Secret,
+        page_token: Option<&str>,
+        max_results: u32,
+    ) -> Result<MessagePage, GmailClientError> {
+        let mut url = self.endpoints.messages.clone();
+        url.query_pairs_mut()
+            .append_pair("maxResults", &max_results.to_string());
+        if let Some(page_token) = page_token {
+            url.query_pairs_mut().append_pair("pageToken", page_token);
+        }
+
+        let list: MessageList = self
+            .http
+            .get(url)
+            .bearer_auth(access_token.expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        // The page's messages side by side; the order of the list is kept.
+        let messages = try_join_all(
+            list.messages
+                .iter()
+                .map(|m| self.metadata(access_token, &m.id)),
+        )
+        .await?;
+
+        Ok(MessagePage {
+            messages,
+            next_page_token: list.next_page_token,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -190,7 +379,7 @@ mod tests {
 
     use axum::{
         Form, Json, Router,
-        extract::State,
+        extract::{Path, Query, State},
         http::{HeaderMap, StatusCode},
         routing::{get, post},
     };
@@ -201,30 +390,50 @@ mod tests {
     use serde_json::json;
     use tokio::net::TcpListener;
 
-    use super::GoogleGmailClient;
+    use super::{GmailClientError, GoogleGmailClient};
 
     type Seen = Arc<Mutex<Vec<String>>>;
+    type Ctx = (Seen, serde_json::Value);
 
-    /// A fake Google on localhost that records what it was sent.
+    fn authorized(headers: &HeaderMap) -> bool {
+        headers
+            .get("authorization")
+            .is_some_and(|v| v == "Bearer good-access")
+    }
+
+    /// A fake Google on localhost that records what it was sent. Its
+    /// mailbox has three messages, two per page.
     async fn fake_google(token_body: serde_json::Value) -> (String, Seen) {
         let seen: Seen = Arc::default();
         let app = Router::new()
             .route(
                 "/token",
                 post(
-                    |State((seen, body)): State<(Seen, serde_json::Value)>,
-                     Form(form): Form<Vec<(String, String)>>| async move {
+                    |State((seen, body)): State<Ctx>, Form(form): Form<Vec<(String, String)>>| async move {
                         seen.lock().unwrap().push(format!("token {form:?}"));
-                        Json(body)
+                        let field = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                        match field("grant_type").as_deref() {
+                            Some("refresh_token") => match field("refresh_token").as_deref() {
+                                Some("revoked-refresh") => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": "invalid_grant", "error_description": "Token has been expired or revoked."})),
+                                ),
+                                Some("broken-refresh") => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": "invalid_request"})),
+                                ),
+                                _ => (StatusCode::OK, Json(json!({"access_token": "good-access", "expires_in": 3599}))),
+                            },
+                            _ => (StatusCode::OK, Json(body)),
+                        }
                     },
                 ),
             )
             .route(
                 "/profile",
-                get(|State((seen, _)): State<(Seen, serde_json::Value)>, headers: HeaderMap| async move {
-                    let auth = headers["authorization"].to_str().unwrap().to_owned();
-                    seen.lock().unwrap().push(format!("profile {auth}"));
-                    if auth == "Bearer good-access" {
+                get(|State((seen, _)): State<Ctx>, headers: HeaderMap| async move {
+                    seen.lock().unwrap().push("profile".into());
+                    if authorized(&headers) {
                         Ok(Json(json!({"emailAddress": "ada@gmail.test", "messagesTotal": 3})))
                     } else {
                         Err(StatusCode::UNAUTHORIZED)
@@ -234,10 +443,52 @@ mod tests {
             .route(
                 "/revoke",
                 post(
-                    |State((seen, _)): State<(Seen, serde_json::Value)>,
-                     Form(form): Form<Vec<(String, String)>>| async move {
+                    |State((seen, _)): State<Ctx>, Form(form): Form<Vec<(String, String)>>| async move {
                         seen.lock().unwrap().push(format!("revoke {form:?}"));
                         StatusCode::OK
+                    },
+                ),
+            )
+            .route(
+                "/messages",
+                get(
+                    |State((seen, _)): State<Ctx>,
+                     headers: HeaderMap,
+                     Query(q): Query<Vec<(String, String)>>| async move {
+                        seen.lock().unwrap().push(format!("list {q:?}"));
+                        if !authorized(&headers) {
+                            return Err(StatusCode::UNAUTHORIZED);
+                        }
+                        let page = q.iter().find(|(k, _)| k == "pageToken").map(|(_, v)| v.as_str());
+                        Ok(Json(match page {
+                            None => json!({"messages": [{"id": "aa1", "threadId": "t1"}, {"id": "bb2", "threadId": "t2"}], "nextPageToken": "next-1"}),
+                            Some(_) => json!({"messages": [{"id": "cc3", "threadId": "t3"}]}),
+                        }))
+                    },
+                ),
+            )
+            .route(
+                "/messages/{id}",
+                get(
+                    |State((seen, _)): State<Ctx>,
+                     headers: HeaderMap,
+                     Path(id): Path<String>,
+                     Query(q): Query<Vec<(String, String)>>| async move {
+                        seen.lock().unwrap().push(format!("get {id} {q:?}"));
+                        if !authorized(&headers) {
+                            return Err(StatusCode::UNAUTHORIZED);
+                        }
+                        Ok(Json(json!({
+                            "id": id,
+                            "threadId": format!("t-{id}"),
+                            "labelIds": if id == "aa1" { json!(["INBOX", "UNREAD"]) } else { json!(["INBOX"]) },
+                            "snippet": format!("Hello from {id} &amp; friends"),
+                            "internalDate": "1765756800000",
+                            "payload": {"headers": [
+                                {"name": "from", "value": format!("Sender <{id}@example.test>")},
+                                {"name": "Subject", "value": format!("Subject {id}")},
+                            ]},
+                        })))
                     },
                 ),
             )
@@ -255,6 +506,7 @@ mod tests {
                 &format!("{base}/token"),
                 &format!("{base}/profile"),
                 &format!("{base}/revoke"),
+                &format!("{base}/messages"),
             ],
             "client-id".into(),
             "client-secret".into(),
@@ -359,5 +611,104 @@ mod tests {
             .await
             .unwrap();
         assert!(seen.lock().unwrap()[0].contains("the-refresh"));
+    }
+
+    #[tokio::test]
+    async fn refresh_gets_an_access_token_or_none_for_a_revoked_grant() {
+        let (base, seen) = fake_google(json!({})).await;
+        let client = client(&base);
+
+        assert_eq!(
+            client
+                .refresh_access_token(&Secret("ok-refresh".into()))
+                .await
+                .unwrap(),
+            Some(Secret("good-access".into()))
+        );
+        assert!(seen.lock().unwrap()[0].contains("refresh_token"));
+
+        assert_eq!(
+            client
+                .refresh_access_token(&Secret("revoked-refresh".into()))
+                .await
+                .unwrap(),
+            None
+        );
+        // Another 400 is a real error, and doesn't quote the token.
+        let err = client
+            .refresh_access_token(&Secret("broken-refresh".into()))
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("broken-refresh"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn listing_reads_ids_then_metadata_only_in_order() {
+        let (base, seen) = fake_google(json!({})).await;
+        let client = client(&base);
+        let access = Secret("good-access".into());
+
+        let page = client.list_messages(&access, None, 25).await.unwrap();
+
+        assert_eq!(page.next_page_token.as_deref(), Some("next-1"));
+        let ids: Vec<_> = page.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["aa1", "bb2"]);
+        let first = &page.messages[0];
+        assert_eq!(
+            first.from, "Sender <aa1@example.test>",
+            "header names match in any case"
+        );
+        assert_eq!(first.subject, "Subject aa1");
+        assert_eq!(first.thread_id, "t-aa1");
+        assert!(first.unread && !page.messages[1].unread);
+        assert_eq!(first.snippet, "Hello from aa1 &amp; friends");
+        assert_eq!(
+            first.received_at.unwrap().to_rfc3339(),
+            "2025-12-15T00:00:00+00:00"
+        );
+
+        let calls = seen.lock().unwrap().clone();
+        assert!(
+            calls[0].contains("maxResults") && calls[0].contains("25"),
+            "{calls:?}"
+        );
+        for call in calls.iter().filter(|c| c.starts_with("get ")) {
+            assert!(
+                call.contains("\"format\", \"metadata\""),
+                "metadata only: {call}"
+            );
+            assert!(!call.contains("full") && !call.contains("raw"), "{call}");
+        }
+
+        let last = client
+            .list_messages(&access, Some("next-1"), 25)
+            .await
+            .unwrap();
+        assert_eq!(last.messages.len(), 1);
+        assert_eq!(last.next_page_token, None);
+    }
+
+    #[tokio::test]
+    async fn listing_with_a_bad_access_token_fails() {
+        let (base, _) = fake_google(json!({})).await;
+        assert!(
+            client(&base)
+                .list_messages(&Secret("bad".into()), None, 25)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_id_that_could_change_the_url_is_refused() {
+        let (base, seen) = fake_google(json!({})).await;
+        let client = client(&base);
+        for id in ["../profile", "a/b", "", "x?y"] {
+            assert!(matches!(
+                client.metadata(&Secret("good-access".into()), id).await,
+                Err(GmailClientError::BadMessageId)
+            ));
+        }
+        assert!(seen.lock().unwrap().is_empty(), "nothing was requested");
     }
 }

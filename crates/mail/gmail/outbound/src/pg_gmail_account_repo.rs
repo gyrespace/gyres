@@ -118,6 +118,17 @@ impl GmailAccountRepo for PgGmailAccountRepo {
         .transpose()
     }
 
+    async fn mark_needs_reconnect(&self, user_id: Uuid) -> Result<(), GmailRepoError> {
+        sqlx::query(
+            "UPDATE gmail_accounts SET needs_reconnect = true, updated_at = now()
+             WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn delete(&self, user_id: Uuid) -> Result<Option<Secret>, GmailRepoError> {
         let token_enc: Option<Vec<u8>> = sqlx::query_scalar(
             "DELETE FROM gmail_accounts WHERE user_id = $1 RETURNING refresh_token_enc",
@@ -212,6 +223,29 @@ mod tests {
         assert_eq!(
             repo.find(ada).await.unwrap().unwrap().refresh_token,
             Secret("refresh-secret-2".into())
+        );
+
+        repo.mark_needs_reconnect(ada).await.unwrap();
+        assert!(
+            repo.find(ada)
+                .await
+                .unwrap()
+                .unwrap()
+                .account
+                .needs_reconnect
+        );
+        // Connecting again clears it.
+        repo.upsert(ada, "ada@gmail.test", &Secret("refresh-secret-2".into()))
+            .await
+            .unwrap();
+        assert!(
+            !repo
+                .find(ada)
+                .await
+                .unwrap()
+                .unwrap()
+                .account
+                .needs_reconnect
         );
 
         assert_eq!(
