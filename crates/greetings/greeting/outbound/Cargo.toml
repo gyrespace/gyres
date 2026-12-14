@@ -1,0 +1,8 @@
+[package]
+name = "greeting_outbound"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+greeting_core.workspace = true

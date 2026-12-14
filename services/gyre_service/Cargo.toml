@@ -1,0 +1,21 @@
+[package]
+name = "gyre_service"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gyre"
+path = "src/main.rs"
+
+[dependencies]
+greeting_core.workspace = true
+greeting_inbound.workspace = true
+greeting_outbound.workspace = true
+gyre_config.workspace = true
+gyre_entrypoint.workspace = true
+model_error_response.workspace = true
+axum.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tower-http.workspace = true

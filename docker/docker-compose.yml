@@ -1,0 +1,16 @@
+# Run from the repo root: docker compose -f docker/docker-compose.yml up --build
+# (or `just up`). Project and image are named "gyres" so they don't clash with
+# the separate "gyre" compose project and gyre:latest image on this machine.
+name: gyres
+
+services:
+  gyre:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gyres-service:latest
+    ports:
+      - "${GYRE_HOST_PORT:-8080}:3000"
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+    restart: unless-stopped

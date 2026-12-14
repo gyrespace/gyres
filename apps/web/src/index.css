@@ -1,0 +1,11 @@
+:root {
+  font-family: system-ui, -apple-system, sans-serif;
+  color-scheme: light dark;
+}
+body { margin: 0; display: grid; place-items: center; min-height: 100vh; }
+main { text-align: center; }
+.message { font-size: 1.25rem; font-weight: 600; }
+.error { color: crimson; }
+form { display: flex; gap: 0.5rem; justify-content: center; }
+input { padding: 0.5rem; font-size: 1rem; }
+button { padding: 0.5rem 1rem; font-size: 1rem; cursor: pointer; }

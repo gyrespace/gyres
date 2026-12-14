@@ -1,0 +1,7 @@
+.git
+target
+**/node_modules
+apps/web/dist
+docker
+**/*.md
+.env
