@@ -63,13 +63,35 @@ Sign-in needs a Google OAuth client. Do this once:
    type **Web application**, with these **Authorized redirect URIs**:
    - `http://localhost:8080/api/auth/google/callback` (Docker)
    - `http://localhost:5173/api/auth/google/callback` (local development)
-4. Copy the template and paste the client ID and secret into it:
+4. Put the client ID and secret in a file **outside the repo**, readable only
+   by you:
 
    ```sh
-   cp .env.example .env
+   mkdir -p ~/.gyre/secrets && chmod 700 ~/.gyre/secrets
+   cp google.env.example ~/.gyre/secrets/google.env
+   chmod 600 ~/.gyre/secrets/google.env
+   # then edit ~/.gyre/secrets/google.env and fill in both values
+   cp .env.example .env   # non-secret local settings
    ```
 
-`.env` is git-ignored. Never commit it.
+   Set `GYRE_SECRETS_DIR` to keep `google.env` somewhere else.
+
+### Keeping secrets safe
+
+This repository is public. Secrets never go in it, in `.env`, or in a Docker
+image:
+
+- `google.env` lives outside the repo, so `git add` can't pick it up. `just`
+  refuses to run if it is readable by others, or if Google credentials turn
+  up in `.env`.
+- Docker reads it at run time (`env_file` in `docker/docker-compose.yml`). It
+  is never copied into the image, and `.dockerignore` also excludes `.env`.
+- The app never logs the credentials: their `Debug` output is redacted.
+- GitHub secret scanning with push protection is on for this repo, so a push
+  containing a known credential is rejected.
+
+If a secret is ever committed or shared, rotate it in Google Cloud right
+away. Deleting the commit is not enough.
 
 ## Getting started
 
@@ -88,7 +110,7 @@ two terminals:
 
 ```sh
 just db        # PostgreSQL on localhost:5433
-just dev-api   # Axum on http://localhost:3000 (reads .env)
+just dev-api   # Axum on http://localhost:3000 (reads .env and google.env)
 just dev-web   # Vite on http://localhost:5173, proxies /api to :3000
 ```
 
@@ -134,9 +156,10 @@ its SHA-256 hash. Details are in
 | `STATIC_DIR`           | `apps/web/dist`          | Built web app to serve                                   |
 | `RUST_LOG`             | `info`                   | Log filter, e.g. `debug` or `auth_core=debug`            |
 
-`just dev-api` reads them from `.env`. In Docker, `DATABASE_URL`,
-`PUBLIC_URL` and `STATIC_DIR` are set by the compose file and image; only the
-Google credentials come from `.env`.
+`just dev-api` reads the Google credentials from `~/.gyre/secrets/google.env`
+and everything else from `.env`. In Docker, the Google credentials come from
+the same `google.env`. `DATABASE_URL`, `PUBLIC_URL` and `STATIC_DIR` are set
+by the compose file and image.
 
 ## Checks
 
@@ -146,6 +169,8 @@ just check
 
 This runs `cargo fmt --check`, the cargo-hakari checks, `cargo clippy` with
 warnings as errors, and `cargo test`.
+
+Known issues and follow-up work are listed in [docs/backlog.md](docs/backlog.md).
 
 ## Branches
 
