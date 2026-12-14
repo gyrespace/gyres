@@ -1,0 +1,19 @@
+[package]
+name = "auth_outbound"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth_core.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+url.workspace = true
+workspace-hack = { version = "0.1", path = "../../../workspace_hack" }
+
+[dev-dependencies]
+tokio.workspace = true

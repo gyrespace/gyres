@@ -2,10 +2,14 @@
 resolver = "3"
 
 members = [
+  "crates/accounts/auth/core",
+  "crates/accounts/auth/inbound",
+  "crates/accounts/auth/outbound",
   "crates/greetings/greeting/core",
   "crates/greetings/greeting/inbound",
   "crates/greetings/greeting/outbound",
   "crates/platform/gyre_config",
+  "crates/platform/gyre_db",
   "crates/platform/gyre_entrypoint",
   "crates/types/model_error_response",
   "crates/workspace_hack",
@@ -19,23 +23,47 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+auth_core = { path = "crates/accounts/auth/core" }
+auth_inbound = { path = "crates/accounts/auth/inbound" }
+auth_outbound = { path = "crates/accounts/auth/outbound" }
 greeting_core = { path = "crates/greetings/greeting/core" }
 greeting_inbound = { path = "crates/greetings/greeting/inbound" }
 greeting_outbound = { path = "crates/greetings/greeting/outbound" }
 gyre_config = { path = "crates/platform/gyre_config" }
+gyre_db = { path = "crates/platform/gyre_db" }
 gyre_entrypoint = { path = "crates/platform/gyre_entrypoint" }
 model_error_response = { path = "crates/types/model_error_response" }
 
 # External crates
 axum = "0.8"
+axum-extra = { version = "0.12", features = ["cookie"] }
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+dotenvy = "0.15"
+getrandom = "0.4"
+reqwest = { version = "0.13", features = ["json", "form", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = [
+  "chrono",
+  "derive",
+  "macros",
+  "migrate",
+  "postgres",
+  "runtime-tokio",
+  "tls-rustls",
+  "uuid",
+] }
 thiserror = "2"
+time = "0.3"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs", "trace"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v7"] }
 
 [profile.release]
 lto = "thin"

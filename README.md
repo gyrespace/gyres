@@ -1,7 +1,8 @@
 # gyre
 
 A Rust web service ([Axum](https://github.com/tokio-rs/axum)) with a
-[SolidJS](https://www.solidjs.com/) web app, shipped as one Docker image.
+[SolidJS](https://www.solidjs.com/) web app and PostgreSQL, shipped as one
+Docker image. Users sign up and sign in with Google.
 
 The repository layout follows
 [macro-inc/macro](https://github.com/macro-inc/macro): one Cargo workspace,
@@ -13,12 +14,17 @@ deployable binaries under `services/`.
 ```
 apps/web/                          SolidJS + Vite web app
 crates/
+  accounts/auth/                   sign up / sign in with Google, sessions
+    core/       auth_core          models, ports, service; decides who is signed in
+    inbound/    auth_inbound       /api/auth routes and cookies
+    outbound/   auth_outbound      Google OAuth client, PostgreSQL user and session stores
   greetings/greeting/              example feature family
     core/       greeting_core      models, ports (traits), service; no axum or I/O
     inbound/    greeting_inbound   axum handlers: parse the request, call the service
     outbound/   greeting_outbound  implementations of the core's ports
   platform/
     gyre_config                    configuration from environment variables
+    gyre_db                        PostgreSQL pool and embedded migrations (migrations/)
     gyre_entrypoint                tracing setup, serving with graceful shutdown
   types/
     model_error_response           JSON error body shared by every endpoint
@@ -27,7 +33,8 @@ services/
   gyre_service/                    composition root; builds the `gyre` binary
 docker/
   Dockerfile                       web build, Rust build, slim runtime
-  docker-compose.yml
+  docker-compose.yml               gyre + PostgreSQL
+.env.example                       template for .env (Google credentials, local URLs)
 .config/hakari.toml                cargo-hakari settings
 justfile                           common commands
 ```
@@ -44,46 +51,115 @@ for every other path. Paths the web app does not have as files get
 - [cargo-hakari](https://docs.rs/cargo-hakari): `cargo install cargo-hakari --locked`
 - Docker, for the container build
 
+## Google OAuth setup
+
+Sign-in needs a Google OAuth client. Do this once:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick
+   a project.
+2. Under **APIs & Services → OAuth consent screen**, configure the consent
+   screen. While it is in "Testing", add your Google account as a test user.
+3. Under **APIs & Services → Credentials**, create an **OAuth client ID** of
+   type **Web application**, with these **Authorized redirect URIs**:
+   - `http://localhost:8080/api/auth/google/callback` (Docker)
+   - `http://localhost:5173/api/auth/google/callback` (local development)
+4. Put the client ID and secret in a file **outside the repo**, readable only
+   by you:
+
+   ```sh
+   mkdir -p ~/.gyre/secrets && chmod 700 ~/.gyre/secrets
+   cp google.env.example ~/.gyre/secrets/google.env
+   chmod 600 ~/.gyre/secrets/google.env
+   # then edit ~/.gyre/secrets/google.env and fill in both values
+   cp .env.example .env   # non-secret local settings
+   ```
+
+   Set `GYRE_SECRETS_DIR` to keep `google.env` somewhere else.
+
+### Keeping secrets safe
+
+This repository is public. Secrets never go in it, in `.env`, or in a Docker
+image:
+
+- `google.env` lives outside the repo, so `git add` can't pick it up. `just`
+  refuses to run if it is readable by others, or if Google credentials turn
+  up in `.env`.
+- Docker reads it at run time (`env_file` in `docker/docker-compose.yml`). It
+  is never copied into the image, and `.dockerignore` also excludes `.env`.
+- The app never logs the credentials: their `Debug` output is redacted.
+- GitHub secret scanning with push protection is on for this repo, so a push
+  containing a known credential is rejected.
+
+If a secret is ever committed or shared, rotate it in Google Cloud right
+away. Deleting the commit is not enough.
+
 ## Getting started
 
 Run everything in Docker, on <http://localhost:8080>:
 
 ```sh
-just up      # build and start
-just down    # stop
+just up      # build and start gyre and PostgreSQL
+just down    # stop (the database volume is kept)
 ```
 
-Set `GYRE_HOST_PORT` to use another host port.
+Set `GYRE_HOST_PORT` to use another host port, and add its callback URL in
+Google Cloud.
 
-For local development, run the API and the web app in two terminals:
+For local development, start PostgreSQL, then run the API and the web app in
+two terminals:
 
 ```sh
-just dev-api   # Axum on http://localhost:3000
+just db        # PostgreSQL on localhost:5433
+just dev-api   # Axum on http://localhost:3000 (reads .env and google.env)
 just dev-web   # Vite on http://localhost:5173, proxies /api to :3000
 ```
 
 Open <http://localhost:5173>. Run `just` to list every recipe.
 
+Migrations in `crates/platform/gyre_db/migrations/` run automatically when
+the service starts.
+
 ## API
 
-| Method | Path                         | Response                                   |
-| ------ | ---------------------------- | ------------------------------------------ |
-| GET    | `/api/health`                | `{"status":"ok","version":"0.1.0"}`        |
-| GET    | `/api/greetings?name=<name>` | `{"message":"Hello, <name>! ..."}`         |
+| Method | Path                         | Response                                                  |
+| ------ | ---------------------------- | --------------------------------------------------------- |
+| GET    | `/api/health`                | `{"status":"ok","version":"0.1.0"}`                       |
+| GET    | `/api/greetings?name=<name>` | `{"message":"Hello, <name>! ..."}`                        |
+| GET    | `/api/auth/google/start`     | Redirect to Google's consent page                         |
+| GET    | `/api/auth/google/callback`  | Google returns here; redirect to `/` or `/?auth_error=…` |
+| GET    | `/api/auth/me`               | The signed-in user, or 401                                |
+| POST   | `/api/auth/logout`           | 204; ends the session                                     |
 
 Errors return `{"message": "..."}` with a 4xx or 5xx status. Unknown `/api`
 paths return 404.
 
+### How sign-in works
+
+The first Google sign-in creates the user (sign-up); later ones sign in and
+refresh the name, email and picture. The flow is the OAuth 2.0 authorization
+code flow with PKCE and a `state` check against CSRF. Accounts whose email
+Google has not verified are refused. The session is a random token in the
+HttpOnly `gyre_session` cookie, valid for 30 days; the database stores only
+its SHA-256 hash. Details are in
+[crates/accounts/auth/README.md](crates/accounts/auth/README.md).
+
 ## Configuration
 
-| Variable     | Default         | Meaning                                  |
-| ------------ | --------------- | ---------------------------------------- |
-| `HOST`       | `0.0.0.0`       | Address to bind                          |
-| `PORT`       | `3000`          | Port to bind                             |
-| `STATIC_DIR` | `apps/web/dist` | Built web app to serve                   |
-| `RUST_LOG`   | `info`          | Log filter, e.g. `debug` or `greeting_core=debug` |
+| Variable               | Default                  | Meaning                                                  |
+| ---------------------- | ------------------------ | -------------------------------------------------------- |
+| `GOOGLE_CLIENT_ID`     | required                 | Google OAuth client ID                                   |
+| `GOOGLE_CLIENT_SECRET` | required                 | Google OAuth client secret                               |
+| `DATABASE_URL`         | required                 | PostgreSQL connection string                             |
+| `PUBLIC_URL`           | `http://localhost:<PORT>` | Address the browser uses; the OAuth redirect URI is built from it. Must be `https://` except on localhost (the service refuses to start otherwise); `https://` also turns on `Secure` cookies and HSTS |
+| `HOST`                 | `0.0.0.0`                | Address to bind                                          |
+| `PORT`                 | `3000`                   | Port to bind                                             |
+| `STATIC_DIR`           | `apps/web/dist`          | Built web app to serve                                   |
+| `RUST_LOG`             | `info`                   | Log filter, e.g. `debug` or `auth_core=debug`            |
 
-In the Docker image, `STATIC_DIR` is `/app/web`.
+`just dev-api` reads the Google credentials from `~/.gyre/secrets/google.env`
+and everything else from `.env`. In Docker, the Google credentials come from
+the same `google.env`. `DATABASE_URL`, `PUBLIC_URL` and `STATIC_DIR` are set
+by the compose file and image.
 
 ## Checks
 
@@ -93,6 +169,26 @@ just check
 
 This runs `cargo fmt --check`, the cargo-hakari checks, `cargo clippy` with
 warnings as errors, and `cargo test`.
+
+CI (`.github/workflows/checks.yml`) runs the same checks, plus `cargo audit`,
+the web build and `npm audit`, on every pull request into `dev` and `main`.
+Its `rust` and `web` jobs must pass before a pull request can merge.
+
+Known issues and follow-up work are listed in [docs/backlog.md](docs/backlog.md).
+
+## Branches
+
+- `main` is production. It only takes pull requests from `dev`.
+- `dev` is where work comes together and is tested before it ships. It is the
+  default branch.
+
+1. Branch from `dev`: `git switch dev && git pull && git switch -c my-change`.
+2. Open a pull request into `dev`.
+3. To release, open a pull request from `dev` into `main`.
+
+Neither branch takes direct pushes, force pushes or deletion. The
+`source-is-dev` check (`.github/workflows/branch-flow.yml`) blocks pull
+requests into `main` from any other branch.
 
 ## Adding a feature
 

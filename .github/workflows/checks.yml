@@ -1,0 +1,67 @@
+# Runs the project checks on every pull request into dev or main. The
+# `rust` and `web` jobs are required checks in both branch rulesets, so a
+# pull request that fails them cannot be merged.
+name: Checks
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-hakari,cargo-audit
+
+      # Same as `just check`: fmt, hakari, clippy with warnings as errors, tests.
+      - run: just check
+
+      # Known vulnerabilities fail the build. Warnings such as "unmaintained"
+      # do not (see docs/backlog.md).
+      - run: cargo audit
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - run: npm ci
+      # Type-checks, then builds.
+      - run: npm run build
+      - run: npm audit --omit=dev

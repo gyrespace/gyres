@@ -1,0 +1,29 @@
+# main is production and only takes changes that went through dev.
+# The `source-is-dev` job is a required check in the main branch ruleset,
+# so a pull request into main from any other branch cannot be merged.
+name: Branch flow
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  source-is-dev:
+    name: source-is-dev
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull requests into main must come from dev
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" = "dev" ] && [ "$HEAD_REPO" = "$THIS_REPO" ]; then
+            echo "OK: this pull request comes from dev."
+          else
+            echo "::error::Pull requests into main must come from dev, not '$HEAD_REPO:$HEAD_REF'. Open this pull request against dev instead."
+            exit 1
+          fi
