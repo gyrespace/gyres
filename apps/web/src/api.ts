@@ -100,3 +100,12 @@ export async function fetchGmailMessages(pageToken?: string): Promise<MessagePag
 
   return res.json();
 }
+
+/**
+ * Whether this server offers Gmail, asked before signing in: the Gmail
+ * routes answer 401 (signed out) when they exist, and 404 when Gmail is off.
+ */
+export async function gmailAvailable(): Promise<boolean> {
+  const res = await fetch("/api/gmail/account");
+  return res.status !== 404;
+}

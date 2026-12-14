@@ -20,7 +20,7 @@ fn app(google: FakeGoogleOAuthClient) -> Router {
         InMemorySessionRepo::default(),
         DEFAULT_SESSION_TTL,
     );
-    router(Arc::new(service), false)
+    router(Arc::new(service), false, Some("/api/gmail/connect"))
 }
 
 fn signing_in_app() -> Router {
@@ -111,8 +111,7 @@ async fn full_sign_in_sets_a_session_that_me_and_logout_use() {
     )
     .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    // First sign-in: a new account, welcomed (the web app offers Gmail).
-    assert_eq!(location(&callback), "/?welcome=new");
+    assert_eq!(location(&callback), "/");
     let session = format!(
         "gyre_session={}",
         cookie_value(&set_cookies(&callback), "gyre_session")
@@ -206,22 +205,110 @@ async fn logout_without_a_session_succeeds() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
+/// Signs in through start and callback; returns the callback response.
+async fn sign_in(app: &Router, start_uri: &str) -> Response<Body> {
+    let start = send(app, "GET", start_uri, None).await;
+    let start_cookies = set_cookies(&start);
+    let state = cookie_value(&start_cookies, "gyre_oauth_state").to_owned();
+    send(
+        app,
+        "GET",
+        &format!("/google/callback?code=abc&state={state}"),
+        Some(&start_cookies.join("; ")),
+    )
+    .await
+}
+
 #[tokio::test]
-async fn only_the_first_sign_in_is_welcomed() {
+async fn choosing_gmail_at_sign_up_continues_to_the_gmail_consent() {
     let app = signing_in_app();
-    let mut landings = Vec::new();
-    for _ in 0..2 {
-        let start = send(&app, "GET", "/google/start", None).await;
-        let start_cookies = set_cookies(&start);
-        let state = cookie_value(&start_cookies, "gyre_oauth_state").to_owned();
-        let callback = send(
-            &app,
-            "GET",
-            &format!("/google/callback?code=abc&state={state}"),
-            Some(&start_cookies.join("; ")),
-        )
-        .await;
-        landings.push(location(&callback).to_owned());
+    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
+    assert!(
+        set_cookies(&start).contains(&"gyre_after_sign_in=gmail".to_owned()),
+        "{:?}",
+        set_cookies(&start)
+    );
+
+    let callback = sign_in(&app, "/google/start?then=gmail").await;
+    assert_eq!(location(&callback), "/api/gmail/connect");
+    // Signed in by the same response, so the Gmail route sees the session.
+    assert!(
+        set_cookies(&callback)
+            .iter()
+            .any(|c| c.starts_with("gyre_session="))
+    );
+    // The choice is single-use.
+    assert!(
+        callback
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.to_str().unwrap().starts_with("gyre_after_sign_in=;"))
+    );
+}
+
+#[tokio::test]
+async fn without_the_choice_sign_in_lands_on_the_app() {
+    let app = signing_in_app();
+    assert_eq!(location(&sign_in(&app, "/google/start").await), "/");
+    // Any other value is ignored: no open redirect.
+    for then in ["https%3A%2F%2Fevil.example", "%2Fadmin", "GMAIL"] {
+        let callback = sign_in(&app, &format!("/google/start?then={then}")).await;
+        assert_eq!(location(&callback), "/", "then={then}");
     }
-    assert_eq!(landings, ["/?welcome=new", "/"]);
+}
+
+#[tokio::test]
+async fn the_choice_is_ignored_when_gmail_is_off() {
+    let service = AuthServiceImpl::new(
+        FakeGoogleOAuthClient::returning(verified_profile("google-1", "ada@example.test")),
+        InMemoryUserRepo::default(),
+        InMemorySessionRepo::default(),
+        DEFAULT_SESSION_TTL,
+    );
+    let app = router(Arc::new(service), false, None);
+    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
+    assert!(
+        !set_cookies(&start)
+            .iter()
+            .any(|c| c == "gyre_after_sign_in=gmail")
+    );
+    assert_eq!(
+        location(&sign_in(&app, "/google/start?then=gmail").await),
+        "/"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_does_not_continue_to_gmail() {
+    let app = signing_in_app();
+    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
+    let cookies = set_cookies(&start).join("; ");
+    let callback = send(
+        &app,
+        "GET",
+        "/google/callback?error=access_denied",
+        Some(&cookies),
+    )
+    .await;
+    assert_eq!(location(&callback), "/?auth_error=access_denied");
+}
+
+#[tokio::test]
+async fn an_abandoned_choice_does_not_carry_over_to_the_next_sign_in() {
+    let app = signing_in_app();
+    let start = send(
+        &app,
+        "GET",
+        "/google/start",
+        Some("gyre_after_sign_in=gmail"),
+    )
+    .await;
+    assert!(
+        start
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.to_str().unwrap().starts_with("gyre_after_sign_in=;"))
+    );
 }

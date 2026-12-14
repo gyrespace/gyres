@@ -12,8 +12,8 @@ use axum_extra::extract::CookieJar;
 use serde::Deserialize;
 
 use super::{
-    AuthRouterState, OAUTH_COOKIE_PATH, OAUTH_STATE_COOKIE, OAUTH_VERIFIER_COOKIE, SESSION_COOKIE,
-    http_only_cookie, removal_cookie,
+    AFTER_SIGN_IN_COOKIE, AuthRouterState, OAUTH_COOKIE_PATH, OAUTH_STATE_COOKIE,
+    OAUTH_VERIFIER_COOKIE, SESSION_COOKIE, http_only_cookie, removal_cookie,
 };
 
 /// Query parameters Google sends to the callback.
@@ -27,10 +27,10 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-/// Finishes the sign-in and redirects to the web app: to `/` when signed
-/// in (`/?welcome=new` for a new account, so the web app can offer to
-/// import mail), or to `/?auth_error=<reason>` otherwise. This is a
-/// browser navigation, so errors are redirects rather than JSON.
+/// Finishes the sign-in and redirects: to `/` when signed in, or straight on
+/// to connecting Gmail when the user chose to import their emails on the
+/// sign-up page; to `/?auth_error=<reason>` otherwise. This is a browser
+/// navigation, so errors are redirects rather than JSON.
 #[tracing::instrument(skip_all)]
 pub async fn handler<S: AuthService>(
     State(state): State<AuthRouterState<S>>,
@@ -39,11 +39,15 @@ pub async fn handler<S: AuthService>(
 ) -> impl IntoResponse {
     let issued_state = jar.get(OAUTH_STATE_COOKIE).map(|c| c.value().to_owned());
     let pkce_verifier = jar.get(OAUTH_VERIFIER_COOKIE).map(|c| c.value().to_owned());
+    let then_gmail = jar
+        .get(AFTER_SIGN_IN_COOKIE)
+        .is_some_and(|c| c.value() == "gmail");
 
     // The OAuth cookies are single-use: clear them whatever the outcome.
     let jar = jar
         .add(removal_cookie(OAUTH_STATE_COOKIE, OAUTH_COOKIE_PATH))
-        .add(removal_cookie(OAUTH_VERIFIER_COOKIE, OAUTH_COOKIE_PATH));
+        .add(removal_cookie(OAUTH_VERIFIER_COOKIE, OAUTH_COOKIE_PATH))
+        .add(removal_cookie(AFTER_SIGN_IN_COOKIE, OAUTH_COOKIE_PATH));
 
     if let Some(error) = query.error {
         tracing::info!(%error, "Google sign-in was not completed");
@@ -73,13 +77,13 @@ pub async fn handler<S: AuthService>(
                 max_age,
                 state.secure_cookies,
             );
-            // A new account lands on `/?welcome=new`, where the web app
-            // offers to import their mail: a separate consent, never part of
-            // signing up.
-            let landing = if signed_in.is_new_user {
-                "/?welcome=new"
-            } else {
-                "/"
+            // Chose "Also import my Gmail emails" on the sign-up page: go on
+            // to Google's Gmail consent, a separate grant, now that the
+            // session exists. Only to the configured Gmail route, never to
+            // a place the request names.
+            let landing = match state.gmail_connect_path {
+                Some(gmail_connect) if then_gmail => gmail_connect,
+                _ => "/",
             };
             (jar.add(session_cookie), Redirect::to(landing))
         }

@@ -36,6 +36,10 @@ pub const OAUTH_STATE_COOKIE: &str = "gyre_oauth_state";
 /// Cookie holding the PKCE verifier between start and callback.
 pub const OAUTH_VERIFIER_COOKIE: &str = "gyre_oauth_verifier";
 
+/// Cookie holding what to do right after signing in: `gmail` (continue to
+/// connecting Gmail) is the only value.
+pub const AFTER_SIGN_IN_COOKIE: &str = "gyre_after_sign_in";
+
 /// Path the OAuth cookies are sent to: only the callback needs them.
 const OAUTH_COOKIE_PATH: &str = "/api/auth/google";
 /// How long a sign-in may take at Google before the callback is refused.
@@ -74,6 +78,9 @@ pub struct AuthRouterState<S> {
     /// Whether cookies get the `Secure` attribute. True whenever gyre is
     /// served over HTTPS.
     pub secure_cookies: bool,
+    /// Where `?then=gmail` continues after signing in (the Gmail connect
+    /// route), or `None` when this server doesn't offer Gmail.
+    pub gmail_connect_path: Option<&'static str>,
 }
 
 // Derived `Clone` would require `S: Clone`; only the `Arc` is cloned.
@@ -82,12 +89,18 @@ impl<S> Clone for AuthRouterState<S> {
         Self {
             service: Arc::clone(&self.service),
             secure_cookies: self.secure_cookies,
+            gmail_connect_path: self.gmail_connect_path,
         }
     }
 }
 
-/// The auth routes, with their state applied.
-pub fn router<S: AuthService>(service: Arc<S>, secure_cookies: bool) -> Router {
+/// The auth routes, with their state applied. `gmail_connect_path` lets
+/// sign-up continue straight to connecting Gmail (`?then=gmail`).
+pub fn router<S: AuthService>(
+    service: Arc<S>,
+    secure_cookies: bool,
+    gmail_connect_path: Option<&'static str>,
+) -> Router {
     Router::new()
         .route("/google/start", get(google_start::handler::<S>))
         .route("/google/callback", get(google_callback::handler::<S>))
@@ -96,6 +109,7 @@ pub fn router<S: AuthService>(service: Arc<S>, secure_cookies: bool) -> Router {
         .with_state(AuthRouterState {
             service,
             secure_cookies,
+            gmail_connect_path,
         })
 }
 
