@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+futures-util.workspace = true
 gmail_core.workspace = true
 gyre_crypto.workspace = true
 reqwest.workspace = true

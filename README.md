@@ -205,7 +205,16 @@ a refresh token.
 | Mailbox address | Encrypted, the same way |
 | When connected, and whether Google still accepts the token | Not encrypted |
 
-The access token is never stored. If Google grants less than `gmail.modify`,
+The access token is never stored.
+
+**Reading mail:** once connected, the home page lists the mailbox, newest
+first, 25 at a time with "Load more". Each page is read **live** from Gmail and
+**nothing is stored**. gyres gets a short-lived access token from the stored
+refresh token, lists one page of message IDs, and fetches only each message's
+metadata (`format=metadata`: From, Subject, Gmail's snippet, date, unread),
+never a body. Everything is shown as text, never as HTML. If Google no longer
+accepts the refresh token, the mailbox is marked "needs reconnect" and the
+user is asked to connect again. If Google grants less than `gmail.modify`,
 returns no refresh token, or a later step fails, nothing is stored and what
 Google granted is revoked.
 
@@ -236,6 +245,7 @@ each with its own budget, like sign-in.
 | GET | `/api/gmail/callback` | Google returns here; redirect to `/?gmail=connected` or `/?gmail_error=…` |
 | GET | `/api/gmail/account` | `{"connected": false}` or `{"connected": true, "email", "connected_at", "needs_reconnect"}`; 401 signed out |
 | DELETE | `/api/gmail/account` | 204; 404 if nothing is connected |
+| GET | `/api/gmail/messages?page_token=` | `{"messages": [{id, thread_id, from, subject, snippet, received_at, unread}], "next_page_token"}`; 404 not connected, 409 connect again, 502 Gmail unavailable |
 
 When Gmail is off, these routes answer 404 and the web app hides the card.
 

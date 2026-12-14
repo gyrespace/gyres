@@ -271,3 +271,66 @@ async fn unticked_gmail_or_a_google_failure_say_so() {
         );
     }
 }
+
+#[tokio::test]
+async fn messages_lists_pages_for_a_connected_user_only() {
+    let app = granting();
+    assert_eq!(
+        send(&app, "GET", "/messages", &[]).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, "GET", "/messages", &[ADA]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let (cookies, state) = start(&app, ADA).await;
+    finish(&app, ADA, &cookies, &state).await;
+
+    let first = json(send(&app, "GET", "/messages", &[ADA]).await).await;
+    assert_eq!(first["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(first["messages"][0]["subject"], "Subject 1");
+    assert_eq!(first["messages"][0]["unread"], true);
+    assert_eq!(first["next_page_token"], "p2");
+
+    let last = json(send(&app, "GET", "/messages?page_token=p2", &[ADA]).await).await;
+    assert_eq!(last["messages"].as_array().unwrap().len(), 1);
+    assert!(last["next_page_token"].is_null());
+
+    // Bob has no mailbox, whatever Ada connected.
+    assert_eq!(
+        send(&app, "GET", "/messages", &[BOB]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_strange_page_token_is_refused() {
+    let app = granting();
+    let (cookies, state) = start(&app, ADA).await;
+    finish(&app, ADA, &cookies, &state).await;
+    let long = "a".repeat(300);
+    for bad in ["a%26b%3Dc", "a%20b", long.as_str()] {
+        let response = send(&app, "GET", &format!("/messages?page_token={bad}"), &[ADA]).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_revoked_grant_answers_409_so_the_user_reconnects() {
+    let sessions = FakeSessions(HashMap::from([("ada-session".to_owned(), Uuid::now_v7())]));
+    let service = GmailServiceImpl::new(
+        FakeGmailOAuthClient::granting("ada@gmail.test").rejecting_refresh(),
+        InMemoryGmailAccountRepo::default(),
+    );
+    let app = router(Arc::new(service), Arc::new(sessions), false);
+    let (cookies, state) = start(&app, ADA).await;
+    finish(&app, ADA, &cookies, &state).await;
+
+    let response = send(&app, "GET", "/messages", &[ADA]).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json(send(&app, "GET", "/account", &[ADA]).await).await["needs_reconnect"],
+        true
+    );
+}
