@@ -1,30 +1,90 @@
-import { createResource, createSignal, Show } from "solid-js";
+import { createResource, createSignal, Match, Show, Switch } from "solid-js";
 
-type Greeting = { message: string };
-type ErrorResponse = { message: string };
+import { fetchCurrentUser, fetchGreeting, GOOGLE_SIGN_IN_URL, signOut } from "./api";
 
-async function fetchGreeting(name: string): Promise<Greeting> {
-  const query = name.trim() ? `?name=${encodeURIComponent(name)}` : "";
-  const res = await fetch(`/api/greetings${query}`);
+/** Messages for the `auth_error` the sign-in callback redirects with. */
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: "Google sign-in was cancelled.",
+  invalid_state: "That sign-in link expired. Please try again.",
+  email_not_verified: "Your Google account's email address is not verified.",
+  google_error: "Google sign-in failed. Please try again.",
+  server_error: "Something went wrong on our side. Please try again.",
+};
 
-  if (!res.ok) {
-    const body = (await res.json()) as ErrorResponse;
-    throw new Error(body.message);
-  }
+/** Reads `auth_error` once, then removes it from the address bar. */
+function takeAuthError(): string | null {
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get("auth_error");
+  if (!code) return null;
 
-  return res.json();
+  url.searchParams.delete("auth_error");
+  window.history.replaceState(null, "", url);
+
+  return AUTH_ERROR_MESSAGES[code] ?? "Sign-in failed. Please try again.";
 }
 
 export default function App() {
-  const [name, setName] = createSignal("");
-  const [submitted, setSubmitted] = createSignal("");
-  const [greeting] = createResource(submitted, fetchGreeting);
+  const authError = takeAuthError();
+  const [user, { refetch: refetchUser }] = createResource(fetchCurrentUser);
+
+  const handleSignOut = async () => {
+    await signOut();
+    await refetchUser();
+  };
 
   return (
     <main>
       <h1>gyre</h1>
-      <p>Rust + Axum backend, SolidJS frontend.</p>
 
+      <Show when={authError}>
+        <p class="error" role="alert">
+          {authError}
+        </p>
+      </Show>
+
+      <section class="card">
+        <Switch>
+          <Match when={user.loading}>
+            <p>Loading…</p>
+          </Match>
+          <Match when={user.error}>
+            <p class="error">Could not reach the server.</p>
+          </Match>
+          <Match when={user()}>
+            {(signedIn) => (
+              <div class="profile">
+                <Show when={signedIn().avatar_url}>
+                  {(src) => <img src={src()} alt="" width="64" height="64" referrerpolicy="no-referrer" />}
+                </Show>
+                <p class="name">{signedIn().name ?? signedIn().email}</p>
+                <p class="email">{signedIn().email}</p>
+                <button onClick={handleSignOut}>Sign out</button>
+              </div>
+            )}
+          </Match>
+          <Match when={user() === null}>
+            <p>Create your gyre account with Google.</p>
+            <a class="google-button" href={GOOGLE_SIGN_IN_URL}>
+              <GoogleLogo />
+              Sign up with Google
+            </a>
+            <p class="hint">Already have an account? The same button signs you in.</p>
+          </Match>
+        </Switch>
+      </section>
+
+      <Greeter />
+    </main>
+  );
+}
+
+function Greeter() {
+  const [name, setName] = createSignal("");
+  const [submitted, setSubmitted] = createSignal<string>();
+  const [greeting] = createResource(submitted, fetchGreeting);
+
+  return (
+    <section>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -39,12 +99,20 @@ export default function App() {
         <button type="submit">Greet</button>
       </form>
 
-      <Show
-        when={!greeting.error}
-        fallback={<p class="error">{(greeting.error as Error).message}</p>}
-      >
+      <Show when={!greeting.error} fallback={<p class="error">{(greeting.error as Error).message}</p>}>
         <p class="message">{greeting.loading ? "Loading…" : greeting()?.message}</p>
       </Show>
-    </main>
+    </section>
+  );
+}
+
+function GoogleLogo() {
+  return (
+    <svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
   );
 }
