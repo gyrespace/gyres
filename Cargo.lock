@@ -144,6 +144,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -159,6 +160,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -166,6 +168,7 @@ name = "greeting_outbound"
 version = "0.1.0"
 dependencies = [
  "greeting_core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -173,6 +176,7 @@ name = "gyre_config"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -183,6 +187,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -199,6 +204,7 @@ dependencies = [
  "serde",
  "tokio",
  "tower-http",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -372,6 +378,7 @@ name = "model_error_response"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -826,6 +833,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_core",
+ "smallvec",
+ "syn",
+ "tokio",
+ "tracing",
+ "tracing-core",
 ]
 
 [[package]]
