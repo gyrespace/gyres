@@ -6,6 +6,18 @@ When you fix one, delete its entry in the same pull request.
 Measurements are from the release Docker image on a developer laptop, with
 PostgreSQL on the same machine: `ab -k -n 20000 -c 50` (2026-12-14).
 
+## Before `main` goes live
+
+Fix these before real users depend on production:
+
+- **2:** a timeout on calls to Google.
+- **8:** security headers.
+- **11:** CI that runs the checks on pull requests.
+- **HTTPS:** serve production over HTTPS, with `PUBLIC_URL` starting
+  `https://`. Session cookies only get the `Secure` flag then.
+
+Everything else makes things faster or tidier but doesn't make them unsafe.
+
 ## Performance
 
 ### 1. Small static files stall about 40 ms on reused connections
@@ -85,9 +97,50 @@ requests with no errors (p99 34 ms), so it needs no change yet.
 - **Fix:** turn on Dependabot alerts and security updates for Cargo and npm in
   the repo settings, or add `.github/dependabot.yml`.
 
+### 8. No security headers
+
+- **Seen:** responses carry none of `Content-Security-Policy`,
+  `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` or
+  `Strict-Transport-Security`.
+- **Risk:** the page can be framed by another site (clickjacking), and
+  nothing limits where scripts load from if an injection bug ever appears.
+- **Where:** `app` in `services/gyre_service/src/main.rs`.
+- **Fix:** add a `tower-http` `SetResponseHeaderLayer` for each header:
+  - `Content-Security-Policy: default-src 'self'; img-src 'self' https://*.googleusercontent.com; frame-ancestors 'none'`.
+    Avatars load from Google, hence the `img-src` entry.
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `Strict-Transport-Security: max-age=31536000`, only when `PUBLIC_URL` is
+    `https://`.
+
+  Check the web app still loads with no CSP errors in the browser console.
+
+### 9. No rate limiting on the sign-in endpoints
+
+- **Risk:** anyone can call `/api/auth/google/start`,
+  `/api/auth/google/callback` and `/api/auth/me` as fast as they like. Each
+  callback makes two requests to Google and writes to the database, so a
+  flood can exhaust the connection pool or get the OAuth client throttled by
+  Google. Session tokens are 256 bits, so guessing them is not a concern.
+- **Fix:** add per-client-IP limits on `/api/auth/*`, for example with
+  `tower_governor`. Something like 10 requests a minute for `google/start`
+  and `google/callback`, and a higher limit for `me`. Behind a proxy, take the
+  client address from the proxy's header, and only trust that header from
+  the proxy.
+
+### 10. `chrono` is unmaintained
+
+- **Seen:** `cargo audit` warns RUSTSEC-2026-0543, "chrono is unmaintained".
+  It's a warning, not a known vulnerability, but fixes may stop coming.
+- **Where:** `chrono` is a workspace dependency, used by the three `auth`
+  crates and by sqlx's `chrono` feature.
+- **Fix:** move to `time`, which the cookie code already uses, or to `jiff`.
+  Switch sqlx to its matching feature, run `just hakari`, then `just check`.
+  Until then, run `cargo audit` before each release.
+
 ## Process and setup
 
-### 8. CI doesn't run the checks
+### 11. CI doesn't run the checks
 
 - **Risk:** the only workflow is `branch-flow.yml`. Nothing runs
   `just check` (format, clippy, tests) on pull requests, so a broken change
@@ -96,7 +149,7 @@ requests with no errors (p99 34 ms), so it needs no change yet.
   requests into `dev` and `main`, and make it a required check in both
   rulesets.
 
-### 9. Google sign-in fails in local dev mode (port 5173)
+### 12. Google sign-in fails in local dev mode (port 5173)
 
 - **Seen:** through `just dev-web`, Google answers "Access blocked: This app's
   request is invalid", because
@@ -105,7 +158,7 @@ requests with no errors (p99 34 ms), so it needs no change yet.
 - **Fix:** add that URI to the OAuth client in Google Cloud Console →
   Credentials. No code change is needed.
 
-### 10. The README says Docker runs on port 8080
+### 13. The README says Docker runs on port 8080
 
 - **Seen:** the local setup uses `GYRE_HOST_PORT=3000` so it matches the
   shared OAuth client, but the README and the compose default still say 8080.
