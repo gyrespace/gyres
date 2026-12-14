@@ -13,8 +13,15 @@ dev-web:
 # Format, lint and test the Rust workspace
 check:
     cargo fmt --all --check
+    cargo hakari generate --diff
+    cargo hakari manage-deps --dry-run
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
+
+# Regenerate workspace-hack after adding or changing dependencies
+hakari:
+    cargo hakari generate
+    cargo hakari manage-deps --yes
 
 # Build the web app
 build-web:

@@ -6,3 +6,4 @@ publish.workspace = true
 
 [dependencies]
 greeting_core.workspace = true
+workspace-hack = { version = "0.1", path = "../../../workspace_hack" }

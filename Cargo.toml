@@ -8,6 +8,7 @@ members = [
   "crates/platform/gyre_config",
   "crates/platform/gyre_entrypoint",
   "crates/types/model_error_response",
+  "crates/workspace_hack",
   "services/gyre_service",
 ]
 
