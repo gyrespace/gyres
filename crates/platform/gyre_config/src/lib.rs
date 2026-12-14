@@ -17,6 +17,9 @@ pub enum ConfigError {
         "PUBLIC_URL must start with https:// (http:// is allowed only for localhost, 127.0.0.1 and [::1]): {0}"
     )]
     InsecurePublicUrl(String),
+    /// A yes/no setting has another value.
+    #[error("{0} must be true or false, not {1:?}")]
+    InvalidBool(&'static str, String),
 }
 
 /// Runtime configuration for a gyre service.
@@ -34,6 +37,10 @@ pub struct Config {
     pub database_url: String,
     /// Google OAuth client credentials.
     pub google: GoogleOAuthConfig,
+    /// Whether users may connect Gmail (`GMAIL_ENABLED`, default false).
+    /// Needs `ENCRYPTION_KEY` (gyre_crypto) and the Gmail redirect URI
+    /// registered in Google Cloud.
+    pub gmail_enabled: bool,
 }
 
 /// Google OAuth client credentials (`GOOGLE_CLIENT_ID`,
@@ -78,7 +85,10 @@ impl Config {
             .to_owned();
         check_public_url(&public_url)?;
 
+        let gmail_enabled = flag("GMAIL_ENABLED", env::var("GMAIL_ENABLED").ok())?;
+
         Ok(Self {
+            gmail_enabled,
             addr,
             static_dir,
             public_url,
@@ -114,6 +124,20 @@ fn check_public_url(public_url: &str) -> Result<(), ConfigError> {
     match host {
         "localhost" | "127.0.0.1" | "::1" => Ok(()),
         _ => Err(insecure()),
+    }
+}
+
+/// A yes/no setting: unset or empty is false.
+fn flag(name: &'static str, raw: Option<String>) -> Result<bool, ConfigError> {
+    match raw
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("" | "false" | "0" | "no") => Ok(false),
+        Some("true" | "1" | "yes") => Ok(true),
+        Some(_) => Err(ConfigError::InvalidBool(name, raw.unwrap_or_default())),
     }
 }
 
@@ -158,5 +182,21 @@ mod tests {
         ] {
             assert!(check_public_url(url).is_err(), "{url} should be refused");
         }
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::flag;
+
+    #[test]
+    fn flags_are_off_unless_turned_on() {
+        for raw in [None, Some(""), Some("false"), Some("0"), Some(" NO ")] {
+            assert!(!flag("X", raw.map(str::to_owned)).unwrap(), "{raw:?}");
+        }
+        for raw in ["true", "1", "Yes"] {
+            assert!(flag("X", Some(raw.to_owned())).unwrap(), "{raw}");
+        }
+        assert!(flag("X", Some("maybe".into())).is_err());
     }
 }

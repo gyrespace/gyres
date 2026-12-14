@@ -45,3 +45,30 @@ export async function fetchGreeting(name: string): Promise<Greeting> {
 
 /** Full-page navigation: the server redirects to Google. */
 export const GOOGLE_SIGN_IN_URL = "/api/auth/google/start";
+
+/** The user's connected Gmail mailbox. */
+export type GmailAccount =
+  | { connected: false }
+  | { connected: true; email: string; connected_at: string; needs_reconnect: boolean };
+
+/** Where the browser goes to connect Gmail (a full-page navigation). */
+export const GMAIL_CONNECT_URL = "/api/gmail/connect";
+
+/**
+ * The user's Gmail connection, or `null` when this server doesn't offer
+ * Gmail (the routes aren't mounted, so they answer 404).
+ */
+export async function fetchGmailAccount(): Promise<GmailAccount | null> {
+  const res = await fetch("/api/gmail/account");
+
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(await errorMessage(res));
+
+  return res.json();
+}
+
+/** Disconnects Gmail: gyres deletes what it stored and gives the access back. */
+export async function disconnectGmail(): Promise<void> {
+  const res = await fetch("/api/gmail/account", { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error(await errorMessage(res));
+}

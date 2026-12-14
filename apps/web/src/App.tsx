@@ -1,6 +1,7 @@
 import { createResource, createSignal, Match, Show, Switch } from "solid-js";
 
 import { fetchCurrentUser, fetchGreeting, GOOGLE_SIGN_IN_URL, signOut } from "./api";
+import GmailCard, { takeGmailNotice } from "./GmailCard";
 
 /** Messages for the `auth_error` the sign-in callback redirects with. */
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
@@ -26,6 +27,7 @@ function takeAuthError(): string | null {
 
 export default function App() {
   const authError = takeAuthError();
+  const gmailNotice = takeGmailNotice();
   const [user, { refetch: refetchUser }] = createResource(fetchCurrentUser);
 
   const handleSignOut = async () => {
@@ -73,6 +75,10 @@ export default function App() {
           </Match>
         </Switch>
       </section>
+
+      <Show when={user()}>
+        <GmailCard notice={gmailNotice} />
+      </Show>
 
       <Greeter />
     </main>

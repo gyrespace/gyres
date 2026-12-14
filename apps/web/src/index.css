@@ -39,3 +39,6 @@ h1 { margin: 0; }
 form { display: flex; gap: 0.5rem; justify-content: center; }
 input { padding: 0.5rem; font-size: 1rem; }
 button { padding: 0.5rem 1rem; font-size: 1rem; cursor: pointer; }
+.gmail { max-width: 28rem; }
+.gmail h2 { margin: 0 0 0.5rem; font-size: 1.125rem; }
+.notice { color: seagreen; }
