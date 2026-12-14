@@ -147,6 +147,20 @@ just check
 This runs `cargo fmt --check`, the cargo-hakari checks, `cargo clippy` with
 warnings as errors, and `cargo test`.
 
+## Branches
+
+- `main` is production. It only takes pull requests from `dev`.
+- `dev` is where work comes together and is tested before it ships. It is the
+  default branch.
+
+1. Branch from `dev`: `git switch dev && git pull && git switch -c my-change`.
+2. Open a pull request into `dev`.
+3. To release, open a pull request from `dev` into `main`.
+
+Neither branch takes direct pushes, force pushes or deletion. The
+`source-is-dev` check (`.github/workflows/branch-flow.yml`) blocks pull
+requests into `main` from any other branch.
+
 ## Adding a feature
 
 Copy the shape of `crates/greetings/greeting`:
