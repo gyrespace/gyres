@@ -33,7 +33,9 @@ services/
   gyre_service/                    composition root; builds the `gyre` binary
 docker/
   Dockerfile                       web build, Rust build, slim runtime
-  docker-compose.yml               gyre + PostgreSQL
+  docker-compose.yml               nginx + gyre + PostgreSQL
+  nginx/default.conf.template      nginx: proxy, sign-in rate limits, gzip, caching
+  nginx/real-ip.sh                 visitor addresses behind a trusted proxy (TRUSTED_PROXIES)
 .env.example                       template for .env (Google credentials, local URLs)
 .config/hakari.toml                cargo-hakari settings
 justfile                           common commands
@@ -98,12 +100,47 @@ away. Deleting the commit is not enough.
 Run everything in Docker, on <http://localhost:8080>:
 
 ```sh
-just up      # build and start gyre and PostgreSQL
+just up      # build and start nginx, gyre and PostgreSQL
 just down    # stop (the database volume is kept)
 ```
 
 Set `GYRE_HOST_PORT` to use another host port, and add its callback URL in
 Google Cloud.
+
+In Docker, three services run:
+
+| Service | Image | Reachable at |
+| ------- | ----- | ------------ |
+| `nginx` | `nginx:1.27-alpine` | `GYRE_HOST_PORT` (default 8080): the only public entry point |
+| `gyre`  | built from `docker/Dockerfile` | port 3000, on the compose network only |
+| `db`    | `postgres:17-alpine` | `127.0.0.1:5433` (for `just dev-api`); data in the `db-data` volume |
+
+nginx (`docker/nginx/default.conf.template`) proxies everything to gyre and
+adds:
+
+- **Sign-in rate limits** per visitor address. `/api/auth/google/start` and
+  `/api/auth/google/callback` each get bursts of 10, then 10 a minute
+  (`SIGN_IN_BURST`, `SIGN_IN_RATE`). They have separate budgets, so a burst of
+  starts can't block the callbacks of people already at Google. Over the
+  limit, the browser goes back to `/?auth_error=rate_limited`, which shows a
+  message.
+- **gzip** for text responses.
+- **Caching:** `/assets/*` (content-hashed) for a year; everything else is
+  revalidated. A missing asset is a plain 404, never cached.
+- An access log without query strings, which can carry OAuth codes.
+
+Security headers come from gyre and pass through nginx unchanged.
+
+**Behind a reverse proxy or load balancer** (how HTTPS is added in
+production), every request reaches nginx from the proxy's address, so all
+visitors would share one sign-in budget. Set `TRUSTED_PROXIES` to the proxy's
+IPs or CIDR ranges, comma-separated (for example `10.0.0.0/8`). nginx then
+takes each visitor's address from `X-Forwarded-For`: the rightmost entry that
+isn't a trusted proxy, so entries a visitor adds themselves are ignored.
+Empty (the default) trusts nobody and ignores the header. An entry that isn't
+an IP address or CIDR range stops nginx at startup
+(`docker/nginx/real-ip.sh`).
+`just dev-api` runs without nginx and without these limits.
 
 For local development, start PostgreSQL, then run the API and the web app in
 two terminals:

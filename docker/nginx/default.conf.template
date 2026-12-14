@@ -1,0 +1,97 @@
+# gyres edge: nginx is the only public entry point and proxies everything
+# to the gyre service, which serves the API and the built web app.
+#
+# A template: at startup the nginx image replaces ${SIGN_IN_RATE} and
+# ${SIGN_IN_BURST} with environment values (set in docker-compose.yml).
+# Only variables that are set are replaced, so nginx's own $variables stay.
+#
+# Security headers (CSP, X-Frame-Options, ...) come from the gyre service on
+# every response and pass through unchanged, so they're defined in one place.
+#
+# Behind a reverse proxy or load balancer, set TRUSTED_PROXIES: real-ip.sh
+# then writes 00-real-ip.conf so $remote_addr (and the rate limits keyed on
+# it) is the visitor's address, not the proxy's.
+
+# Access log without query strings: they can carry OAuth codes and state.
+log_format gyres '$remote_addr [$time_local] "$request_method $uri $server_protocol" '
+                 '$status $body_bytes_sent $request_time';
+
+# Sign-in attempts per visitor address ($remote_addr: the visitor's, also
+# behind a trusted proxy; see real-ip.sh). Start and callback have separate
+# budgets: every sign-in uses one of each, and a burst of starts must not
+# block the callbacks of people already at Google's consent screen.
+# Each callback makes gyre call Google twice and write to the database.
+limit_req_zone $binary_remote_addr zone=sign_in_start:10m rate=${SIGN_IN_RATE};
+limit_req_zone $binary_remote_addr zone=sign_in_callback:10m rate=${SIGN_IN_RATE};
+limit_req_status 429;
+
+upstream gyre {
+    server gyre:3000;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name _;
+
+    access_log /var/log/nginx/access.log gyres;
+    server_tokens off;
+    client_max_body_size 1m;
+    # Relative Location headers: nginx listens on 80 inside the container,
+    # and an absolute redirect would send the browser to that port instead
+    # of the published one.
+    absolute_redirect off;
+
+    # Compress text responses, including those from gyre.
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css text/javascript application/javascript application/json image/svg+xml;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 5s;
+    # Above the worst case of a sign-in callback: two Google requests of at
+    # most 10 s each.
+    proxy_read_timeout 30s;
+
+    # The two browser steps of a Google sign-in, rate limited. Over the
+    # limit, the browser goes back to the app, which explains.
+    location ~ ^/api/auth/google/start$ {
+        limit_req zone=sign_in_start burst=${SIGN_IN_BURST} nodelay;
+        error_page 429 = @sign_in_rate_limited;
+        proxy_pass http://gyre;
+    }
+    location ~ ^/api/auth/google/callback$ {
+        limit_req zone=sign_in_callback burst=${SIGN_IN_BURST} nodelay;
+        error_page 429 = @sign_in_rate_limited;
+        proxy_pass http://gyre;
+    }
+    location @sign_in_rate_limited {
+        add_header Retry-After 60 always;
+        add_header Cache-Control "no-store" always;
+        return 303 /?auth_error=rate_limited;
+    }
+
+    location /api/ {
+        proxy_pass http://gyre;
+    }
+
+    # Vite names these files by content hash, so they never change: cache
+    # them for a year. Not `always`: a 404 for a missing file must not be
+    # cached, or it would stick for a year.
+    location /assets/ {
+        proxy_pass http://gyre;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # The page and everything else: revalidate, so a new deploy is picked up.
+    location / {
+        proxy_pass http://gyre;
+        add_header Cache-Control "no-cache" always;
+    }
+}

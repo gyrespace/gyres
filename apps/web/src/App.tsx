@@ -9,6 +9,7 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   email_not_verified: "Your Google account's email address is not verified.",
   google_error: "Google sign-in failed. Please try again.",
   server_error: "Something went wrong on our side. Please try again.",
+  rate_limited: "Too many sign-in attempts. Please wait a minute and try again.",
 };
 
 /** Reads `auth_error` once, then removes it from the address bar. */
