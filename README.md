@@ -188,7 +188,10 @@ its SHA-256 hash. Details are in
 ## Connecting Gmail
 
 Off unless `GMAIL_ENABLED=true`. When it's on, a signed-in user can connect
-their Gmail mailbox from the home page. That's a separate step from signing
+their Gmail mailbox from the home page. Right after signing up, a new account
+is asked "Import your emails?" (**Import my emails** / **Not now**): the
+first Google sign-in redirects to `/?welcome=new`, and the web app shows the
+offer when Gmail is on and nothing is connected yet. That's a separate step from signing
 in: sign-in still asks Google only for `openid email profile`.
 
 **What is requested:** one scope, `https://www.googleapis.com/auth/gmail.modify`.

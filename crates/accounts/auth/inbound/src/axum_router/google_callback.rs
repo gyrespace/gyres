@@ -28,8 +28,9 @@ pub struct CallbackQuery {
 }
 
 /// Finishes the sign-in and redirects to the web app: to `/` when signed
-/// in, or to `/?auth_error=<reason>` otherwise. This is a browser
-/// navigation, so errors are redirects rather than JSON.
+/// in (`/?welcome=new` for a new account, so the web app can offer to
+/// import mail), or to `/?auth_error=<reason>` otherwise. This is a
+/// browser navigation, so errors are redirects rather than JSON.
 #[tracing::instrument(skip_all)]
 pub async fn handler<S: AuthService>(
     State(state): State<AuthRouterState<S>>,
@@ -72,7 +73,15 @@ pub async fn handler<S: AuthService>(
                 max_age,
                 state.secure_cookies,
             );
-            (jar.add(session_cookie), Redirect::to("/"))
+            // A new account lands on `/?welcome=new`, where the web app
+            // offers to import their mail: a separate consent, never part of
+            // signing up.
+            let landing = if signed_in.is_new_user {
+                "/?welcome=new"
+            } else {
+                "/"
+            };
+            (jar.add(session_cookie), Redirect::to(landing))
         }
         Err(error) => (jar, error_redirect(error_reason(&error))),
     }

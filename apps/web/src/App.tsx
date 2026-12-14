@@ -13,6 +13,16 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   rate_limited: "Too many sign-in attempts. Please wait a minute and try again.",
 };
 
+/** Reads `welcome=new` (a brand-new account) once, then removes it. */
+function takeWelcome(): boolean {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("welcome") !== "new") return false;
+
+  url.searchParams.delete("welcome");
+  window.history.replaceState(null, "", url);
+  return true;
+}
+
 /** Reads `auth_error` once, then removes it from the address bar. */
 function takeAuthError(): string | null {
   const url = new URL(window.location.href);
@@ -28,6 +38,7 @@ function takeAuthError(): string | null {
 export default function App() {
   const authError = takeAuthError();
   const gmailNotice = takeGmailNotice();
+  const isNewAccount = takeWelcome();
   const [user, { refetch: refetchUser }] = createResource(fetchCurrentUser);
 
   const handleSignOut = async () => {
@@ -77,7 +88,7 @@ export default function App() {
       </section>
 
       <Show when={user()}>
-        <GmailCard notice={gmailNotice} />
+        <GmailCard notice={gmailNotice} offerImport={isNewAccount} />
       </Show>
 
       <Greeter />

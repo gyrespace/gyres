@@ -111,7 +111,8 @@ async fn full_sign_in_sets_a_session_that_me_and_logout_use() {
     )
     .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&callback), "/");
+    // First sign-in: a new account, welcomed (the web app offers Gmail).
+    assert_eq!(location(&callback), "/?welcome=new");
     let session = format!(
         "gyre_session={}",
         cookie_value(&set_cookies(&callback), "gyre_session")
@@ -203,4 +204,24 @@ async fn logout_without_a_session_succeeds() {
     let response = send(&app, "POST", "/logout", None).await;
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn only_the_first_sign_in_is_welcomed() {
+    let app = signing_in_app();
+    let mut landings = Vec::new();
+    for _ in 0..2 {
+        let start = send(&app, "GET", "/google/start", None).await;
+        let start_cookies = set_cookies(&start);
+        let state = cookie_value(&start_cookies, "gyre_oauth_state").to_owned();
+        let callback = send(
+            &app,
+            "GET",
+            &format!("/google/callback?code=abc&state={state}"),
+            Some(&start_cookies.join("; ")),
+        )
+        .await;
+        landings.push(location(&callback).to_owned());
+    }
+    assert_eq!(landings, ["/?welcome=new", "/"]);
 }

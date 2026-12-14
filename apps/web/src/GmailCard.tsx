@@ -33,10 +33,16 @@ export function takeGmailNotice(): { text: string; error: boolean } | null {
 }
 
 /** Connect, show or disconnect the signed-in user's Gmail. Hidden when off. */
-export default function GmailCard(props: { notice: { text: string; error: boolean } | null }) {
+export default function GmailCard(props: {
+  notice: { text: string; error: boolean } | null;
+  /** Just signed up: ask whether to import their mail. */
+  offerImport?: boolean;
+}) {
   const [account, { refetch }] = createResource(fetchGmailAccount);
   const [busy, setBusy] = createSignal(false);
   const [failure, setFailure] = createSignal<string>();
+  const [offerDismissed, setOfferDismissed] = createSignal(false);
+  const offering = () => props.offerImport === true && !offerDismissed();
   const connected = (): Connected | undefined => {
     const current = account();
     return current?.connected ? current : undefined;
@@ -97,6 +103,27 @@ export default function GmailCard(props: { notice: { text: string; error: boolea
                 </p>
               </>
             )}
+          </Match>
+          <Match when={account()?.connected === false && offering()}>
+            <div class="welcome" role="dialog" aria-labelledby="import-title">
+              <h3 id="import-title">Welcome to gyres! Import your emails?</h3>
+              <p>
+                gyres can show your Gmail inbox here. If you'd like that, Google will ask you to let gyres{" "}
+                <strong>read your mail and change its labels</strong> (move to trash, star, mark read or
+                unread). This is separate from your sign-up: you can skip it now and connect any time.
+              </p>
+              <p class="hint">
+                gyres never deletes mail permanently, never sends mail, and changes nothing unless you ask.
+                Mail is read from Gmail when you view it, and what gyres keeps is encrypted. Disconnecting
+                deletes it and gives the access back to Google.
+              </p>
+              <div class="actions">
+                <a class="google-button" href={GMAIL_CONNECT_URL}>
+                  Import my emails
+                </a>
+                <button onClick={() => setOfferDismissed(true)}>Not now</button>
+              </div>
+            </div>
           </Match>
           <Match when={account()?.connected === false}>
             <p>Connect your Gmail to read your mail in gyres.</p>
