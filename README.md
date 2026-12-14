@@ -150,7 +150,7 @@ its SHA-256 hash. Details are in
 | `GOOGLE_CLIENT_ID`     | required                 | Google OAuth client ID                                   |
 | `GOOGLE_CLIENT_SECRET` | required                 | Google OAuth client secret                               |
 | `DATABASE_URL`         | required                 | PostgreSQL connection string                             |
-| `PUBLIC_URL`           | `http://localhost:<PORT>` | Address the browser uses; the OAuth redirect URI is built from it. `https://` turns on `Secure` cookies |
+| `PUBLIC_URL`           | `http://localhost:<PORT>` | Address the browser uses; the OAuth redirect URI is built from it. Must be `https://` except on localhost (the service refuses to start otherwise); `https://` also turns on `Secure` cookies and HSTS |
 | `HOST`                 | `0.0.0.0`                | Address to bind                                          |
 | `PORT`                 | `3000`                   | Port to bind                                             |
 | `STATIC_DIR`           | `apps/web/dist`          | Built web app to serve                                   |
@@ -169,6 +169,10 @@ just check
 
 This runs `cargo fmt --check`, the cargo-hakari checks, `cargo clippy` with
 warnings as errors, and `cargo test`.
+
+CI (`.github/workflows/checks.yml`) runs the same checks, plus `cargo audit`,
+the web build and `npm audit`, on every pull request into `dev` and `main`.
+Its `rust` and `web` jobs must pass before a pull request can merge.
 
 Known issues and follow-up work are listed in [docs/backlog.md](docs/backlog.md).
 

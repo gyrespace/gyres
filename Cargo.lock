@@ -86,6 +86,7 @@ dependencies = [
  "serde",
  "sqlx",
  "thiserror",
+ "tokio",
  "url",
  "uuid",
  "workspace-hack",
@@ -737,6 +738,7 @@ dependencies = [
  "model_error_response",
  "serde",
  "tokio",
+ "tower",
  "tower-http",
  "workspace-hack",
 ]
