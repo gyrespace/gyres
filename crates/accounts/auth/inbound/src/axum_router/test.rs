@@ -111,7 +111,8 @@ async fn full_sign_in_sets_a_session_that_me_and_logout_use() {
     )
     .await;
     assert_eq!(callback.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&callback), "/");
+    // A first sign-in is a sign-up: it goes on to the Gmail consent.
+    assert_eq!(location(&callback), "/api/gmail/connect");
     let session = format!(
         "gyre_session={}",
         cookie_value(&set_cookies(&callback), "gyre_session")
@@ -220,46 +221,28 @@ async fn sign_in(app: &Router, start_uri: &str) -> Response<Body> {
 }
 
 #[tokio::test]
-async fn choosing_gmail_at_sign_up_continues_to_the_gmail_consent() {
+async fn signing_up_continues_to_the_gmail_consent_and_signing_in_does_not() {
     let app = signing_in_app();
-    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
-    assert!(
-        set_cookies(&start).contains(&"gyre_after_sign_in=gmail".to_owned()),
-        "{:?}",
-        set_cookies(&start)
-    );
 
-    let callback = sign_in(&app, "/google/start?then=gmail").await;
-    assert_eq!(location(&callback), "/api/gmail/connect");
+    let first = sign_in(&app, "/google/start").await;
+    assert_eq!(
+        location(&first),
+        "/api/gmail/connect",
+        "a new account is asked for Gmail"
+    );
     // Signed in by the same response, so the Gmail route sees the session.
     assert!(
-        set_cookies(&callback)
+        set_cookies(&first)
             .iter()
             .any(|c| c.starts_with("gyre_session="))
     );
-    // The choice is single-use.
-    assert!(
-        callback
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .any(|v| v.to_str().unwrap().starts_with("gyre_after_sign_in=;"))
-    );
+
+    let again = sign_in(&app, "/google/start").await;
+    assert_eq!(location(&again), "/", "a returning user lands on the app");
 }
 
 #[tokio::test]
-async fn without_the_choice_sign_in_lands_on_the_app() {
-    let app = signing_in_app();
-    assert_eq!(location(&sign_in(&app, "/google/start").await), "/");
-    // Any other value is ignored: no open redirect.
-    for then in ["https%3A%2F%2Fevil.example", "%2Fadmin", "GMAIL"] {
-        let callback = sign_in(&app, &format!("/google/start?then={then}")).await;
-        assert_eq!(location(&callback), "/", "then={then}");
-    }
-}
-
-#[tokio::test]
-async fn the_choice_is_ignored_when_gmail_is_off() {
+async fn without_gmail_signing_up_lands_on_the_app() {
     let service = AuthServiceImpl::new(
         FakeGoogleOAuthClient::returning(verified_profile("google-1", "ada@example.test")),
         InMemoryUserRepo::default(),
@@ -267,22 +250,13 @@ async fn the_choice_is_ignored_when_gmail_is_off() {
         DEFAULT_SESSION_TTL,
     );
     let app = router(Arc::new(service), false, None);
-    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
-    assert!(
-        !set_cookies(&start)
-            .iter()
-            .any(|c| c == "gyre_after_sign_in=gmail")
-    );
-    assert_eq!(
-        location(&sign_in(&app, "/google/start?then=gmail").await),
-        "/"
-    );
+    assert_eq!(location(&sign_in(&app, "/google/start").await), "/");
 }
 
 #[tokio::test]
-async fn a_failed_sign_in_does_not_continue_to_gmail() {
+async fn a_failed_sign_up_does_not_continue_to_gmail() {
     let app = signing_in_app();
-    let start = send(&app, "GET", "/google/start?then=gmail", None).await;
+    let start = send(&app, "GET", "/google/start", None).await;
     let cookies = set_cookies(&start).join("; ");
     let callback = send(
         &app,
@@ -292,23 +266,4 @@ async fn a_failed_sign_in_does_not_continue_to_gmail() {
     )
     .await;
     assert_eq!(location(&callback), "/?auth_error=access_denied");
-}
-
-#[tokio::test]
-async fn an_abandoned_choice_does_not_carry_over_to_the_next_sign_in() {
-    let app = signing_in_app();
-    let start = send(
-        &app,
-        "GET",
-        "/google/start",
-        Some("gyre_after_sign_in=gmail"),
-    )
-    .await;
-    assert!(
-        start
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .any(|v| v.to_str().unwrap().starts_with("gyre_after_sign_in=;"))
-    );
 }
