@@ -13,14 +13,18 @@ pub fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-/// Serves `app` on `addr` until SIGINT or SIGTERM.
+/// Serves `app` on `addr` until SIGINT or SIGTERM. Handlers can read each
+/// connection's peer address with `ConnectInfo<SocketAddr>`.
 pub async fn serve(addr: SocketAddr, app: Router) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
 }
 
 /// Resolves on Ctrl+C or, on Unix, SIGTERM (what `docker stop` sends).

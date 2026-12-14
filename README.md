@@ -143,6 +143,21 @@ HttpOnly `gyre_session` cookie, valid for 30 days; the database stores only
 its SHA-256 hash. Details are in
 [crates/accounts/auth/README.md](crates/accounts/auth/README.md).
 
+### Rate limits
+
+`/api/auth/*` is rate limited per client:
+
+| Endpoints | Limit | When exceeded |
+| --------- | ----- | ------------- |
+| `/google/start`, `/google/callback` | 10 a minute | Redirect to `/?auth_error=rate_limited`, which shows a message |
+| `/me`, `/logout` | bursts of 60, refilling at 2 a second | `429` with `Retry-After` |
+
+A client is its IP address, or its /64 block for IPv6. Behind a reverse proxy
+or load balancer, set `TRUSTED_PROXIES` to its addresses. Otherwise every
+visitor shares the proxy's budget. `X-Forwarded-For` from anyone else is
+ignored, so it can't be used to dodge the limits. People behind one shared
+address, such as an office network, share a budget.
+
 ## Configuration
 
 | Variable               | Default                  | Meaning                                                  |
@@ -151,6 +166,7 @@ its SHA-256 hash. Details are in
 | `GOOGLE_CLIENT_SECRET` | required                 | Google OAuth client secret                               |
 | `DATABASE_URL`         | required                 | PostgreSQL connection string                             |
 | `PUBLIC_URL`           | `http://localhost:<PORT>` | Address the browser uses; the OAuth redirect URI is built from it. Must be `https://` except on localhost (the service refuses to start otherwise); `https://` also turns on `Secure` cookies and HSTS |
+| `TRUSTED_PROXIES`      | none                     | Comma-separated IPs or CIDR ranges of reverse proxies / load balancers in front of gyre. Only requests from them may name the client's address in `X-Forwarded-For` (used for rate limits) |
 | `HOST`                 | `0.0.0.0`                | Address to bind                                          |
 | `PORT`                 | `3000`                   | Port to bind                                             |
 | `STATIC_DIR`           | `apps/web/dist`          | Built web app to serve                                   |

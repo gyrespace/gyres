@@ -81,20 +81,7 @@ requests with no errors (p99 34 ms), so it needs no change yet.
 - **Fix:** turn on Dependabot alerts and security updates for Cargo and npm in
   the repo settings, or add `.github/dependabot.yml`.
 
-### 7. No rate limiting on the sign-in endpoints
-
-- **Risk:** anyone can call `/api/auth/google/start`,
-  `/api/auth/google/callback` and `/api/auth/me` as fast as they like. Each
-  callback makes two requests to Google and writes to the database, so a
-  flood can exhaust the connection pool or get the OAuth client throttled by
-  Google. Session tokens are 256 bits, so guessing them is not a concern.
-- **Fix:** add per-client-IP limits on `/api/auth/*`, for example with
-  `tower_governor`. Something like 10 requests a minute for `google/start`
-  and `google/callback`, and a higher limit for `me`. Behind a proxy, take the
-  client address from the proxy's header, and only trust that header from
-  the proxy.
-
-### 8. `chrono` is unmaintained
+### 7. `chrono` is unmaintained
 
 - **Seen:** `cargo audit` warns RUSTSEC-2026-0543, "chrono is unmaintained".
   It's a warning, not a known vulnerability, but fixes may stop coming.
@@ -106,7 +93,7 @@ requests with no errors (p99 34 ms), so it needs no change yet.
 
 ## Process and setup
 
-### 9. Google sign-in fails in local dev mode (port 5173)
+### 8. Google sign-in fails in local dev mode (port 5173)
 
 - **Seen:** through `just dev-web`, Google answers "Access blocked: This app's
   request is invalid", because
@@ -115,7 +102,7 @@ requests with no errors (p99 34 ms), so it needs no change yet.
 - **Fix:** add that URI to the OAuth client in Google Cloud Console →
   Credentials. No code change is needed.
 
-### 10. The README says Docker runs on port 8080
+### 9. The README says Docker runs on port 8080
 
 - **Seen:** the local setup uses `GYRE_HOST_PORT=3000` so it matches the
   shared OAuth client, but the README and the compose default still say 8080.

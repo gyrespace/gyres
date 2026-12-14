@@ -2,6 +2,8 @@
 //! services, mounts their inbound routers under `/api`, and serves the
 //! built web app (`apps/web`) for every other path.
 
+mod rate_limit;
+
 use std::{path::Path, sync::Arc};
 
 use auth_core::service::{AuthServiceImpl, DEFAULT_SESSION_TTL};
@@ -107,6 +109,9 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
     );
     let secure_cookies = config.public_url.starts_with("https://");
 
+    let rate_limits = rate_limit::RateLimits::new(config.trusted_proxies.clone());
+    rate_limits.spawn_cleanup();
+
     Ok(Router::new()
         .route("/health", get(health))
         .nest(
@@ -115,7 +120,10 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
         )
         .nest(
             "/auth",
-            auth_inbound::axum_router::router(Arc::new(auth_service), secure_cookies),
+            rate_limit::limit_auth(
+                auth_inbound::axum_router::router(Arc::new(auth_service), secure_cookies),
+                rate_limits,
+            ),
         )
         // Unknown API paths get a JSON 404 rather than the web app.
         .fallback(|| async {

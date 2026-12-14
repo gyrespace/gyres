@@ -3,6 +3,8 @@
 
 use std::{env, net::SocketAddr, path::PathBuf};
 
+pub use ipnet::IpNet;
+
 /// Why the configuration could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -17,6 +19,9 @@ pub enum ConfigError {
         "PUBLIC_URL must start with https:// (http:// is allowed only for localhost, 127.0.0.1 and [::1]): {0}"
     )]
     InsecurePublicUrl(String),
+    /// An entry in `TRUSTED_PROXIES` is not an IP address or CIDR range.
+    #[error("TRUSTED_PROXIES entry is not an IP address or CIDR range: {0}")]
+    InvalidTrustedProxy(String),
 }
 
 /// Runtime configuration for a gyre service.
@@ -34,6 +39,11 @@ pub struct Config {
     pub database_url: String,
     /// Google OAuth client credentials.
     pub google: GoogleOAuthConfig,
+    /// Reverse proxies or load balancers in front of gyre
+    /// (`TRUSTED_PROXIES`: comma-separated IPs or CIDR ranges; default none).
+    /// Only requests from these addresses may name the client's address in
+    /// `X-Forwarded-For`.
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 /// Google OAuth client credentials (`GOOGLE_CLIENT_ID`,
@@ -78,10 +88,14 @@ impl Config {
             .to_owned();
         check_public_url(&public_url)?;
 
+        let trusted_proxies =
+            parse_trusted_proxies(&env::var("TRUSTED_PROXIES").unwrap_or_default())?;
+
         Ok(Self {
             addr,
             static_dir,
             public_url,
+            trusted_proxies,
             database_url: required("DATABASE_URL")?,
             google: GoogleOAuthConfig {
                 client_id: required("GOOGLE_CLIENT_ID")?,
@@ -115,6 +129,21 @@ fn check_public_url(public_url: &str) -> Result<(), ConfigError> {
         "localhost" | "127.0.0.1" | "::1" => Ok(()),
         _ => Err(insecure()),
     }
+}
+
+/// Parses `10.0.0.0/8, 192.0.2.7, fd00::/8`. A bare address is a range of
+/// one. Empty means no trusted proxies.
+fn parse_trusted_proxies(raw: &str) -> Result<Vec<IpNet>, ConfigError> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry
+                .parse::<IpNet>()
+                .or_else(|_| entry.parse::<std::net::IpAddr>().map(IpNet::from))
+                .map_err(|_| ConfigError::InvalidTrustedProxy(entry.to_owned()))
+        })
+        .collect()
 }
 
 fn required(name: &'static str) -> Result<String, ConfigError> {
@@ -158,5 +187,29 @@ mod tests {
         ] {
             assert!(check_public_url(url).is_err(), "{url} should be refused");
         }
+    }
+}
+
+#[cfg(test)]
+mod trusted_proxies_tests {
+    use super::parse_trusted_proxies;
+
+    #[test]
+    fn parses_addresses_and_ranges() {
+        let parsed = parse_trusted_proxies(" 10.0.0.0/8, 192.0.2.7 ,fd00::/8,::1").unwrap();
+        let shown: Vec<String> = parsed.iter().map(ToString::to_string).collect();
+        assert_eq!(shown, ["10.0.0.0/8", "192.0.2.7/32", "fd00::/8", "::1/128"]);
+    }
+
+    #[test]
+    fn empty_means_none() {
+        assert!(parse_trusted_proxies("").unwrap().is_empty());
+        assert!(parse_trusted_proxies(" , ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_trusted_proxies("10.0.0.0/8, proxy.internal").is_err());
+        assert!(parse_trusted_proxies("10.0.0.0/33").is_err());
     }
 }
