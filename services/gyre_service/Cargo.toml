@@ -12,10 +12,14 @@ path = "src/main.rs"
 auth_core.workspace = true
 auth_inbound.workspace = true
 auth_outbound.workspace = true
+gmail_core.workspace = true
+gmail_inbound.workspace = true
+gmail_outbound.workspace = true
 greeting_core.workspace = true
 greeting_inbound.workspace = true
 greeting_outbound.workspace = true
 gyre_config.workspace = true
+gyre_crypto.workspace = true
 gyre_db.workspace = true
 gyre_entrypoint.workspace = true
 model_error_response.workspace = true
@@ -24,6 +28,8 @@ dotenvy.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
+tracing.workspace = true
+uuid.workspace = true
 workspace-hack = { version = "0.1", path = "../../crates/workspace_hack" }
 
 [dev-dependencies]

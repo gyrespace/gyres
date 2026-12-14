@@ -23,6 +23,11 @@ log_format gyres '$remote_addr [$time_local] "$request_method $uri $server_proto
 # Each callback makes gyre call Google twice and write to the database.
 limit_req_zone $binary_remote_addr zone=sign_in_start:10m rate=${SIGN_IN_RATE};
 limit_req_zone $binary_remote_addr zone=sign_in_callback:10m rate=${SIGN_IN_RATE};
+# Connecting Gmail: the callback calls Google up to three times and writes
+# an encrypted token, so it gets the same limits as signing in, again with
+# separate budgets for the start and the callback.
+limit_req_zone $binary_remote_addr zone=gmail_connect:10m rate=${SIGN_IN_RATE};
+limit_req_zone $binary_remote_addr zone=gmail_callback:10m rate=${SIGN_IN_RATE};
 limit_req_status 429;
 
 upstream gyre {
@@ -68,6 +73,16 @@ server {
     }
     location ~ ^/api/auth/google/callback$ {
         limit_req zone=sign_in_callback burst=${SIGN_IN_BURST} nodelay;
+        error_page 429 = @sign_in_rate_limited;
+        proxy_pass http://gyre;
+    }
+    location ~ ^/api/gmail/connect$ {
+        limit_req zone=gmail_connect burst=${SIGN_IN_BURST} nodelay;
+        error_page 429 = @sign_in_rate_limited;
+        proxy_pass http://gyre;
+    }
+    location ~ ^/api/gmail/callback$ {
+        limit_req zone=gmail_callback burst=${SIGN_IN_BURST} nodelay;
         error_page 429 = @sign_in_rate_limited;
         proxy_pass http://gyre;
     }

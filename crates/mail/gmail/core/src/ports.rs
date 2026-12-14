@@ -1,0 +1,87 @@
+//! Port definitions for the Gmail domain.
+
+use std::future::Future;
+
+use uuid::Uuid;
+
+use crate::models::{
+    ConnectCallback, ConnectRequest, GmailAccount, GmailError, GrantedTokens, Secret, StoredAccount,
+};
+
+/// Google's OAuth endpoints and Gmail's profile endpoint, for connecting.
+pub trait GmailOAuthClient: Send + Sync + 'static {
+    /// The error type returned when Google rejects a request.
+    type Err: std::error::Error + Send + Sync + 'static;
+
+    /// Google's consent page URL, asking for `gmail.modify` with offline
+    /// access.
+    fn authorization_url(&self, state: &str, pkce_challenge: &str) -> String;
+
+    /// Exchanges an authorization code for tokens.
+    fn exchange_code(
+        &self,
+        code: &str,
+        pkce_verifier: &str,
+    ) -> impl Future<Output = Result<GrantedTokens, Self::Err>> + Send;
+
+    /// The connected mailbox's address (`users.getProfile`).
+    fn mailbox_address(
+        &self,
+        access_token: &Secret,
+    ) -> impl Future<Output = Result<String, Self::Err>> + Send;
+
+    /// Revokes a token at Google, ending the grant.
+    fn revoke(&self, token: &Secret) -> impl Future<Output = Result<(), Self::Err>> + Send;
+}
+
+/// Storage for connected mailboxes: one per user. Implementations encrypt
+/// the address and the refresh token.
+pub trait GmailAccountRepo: Send + Sync + 'static {
+    /// The error type returned by repository operations.
+    type Err: std::error::Error + Send + Sync + 'static;
+
+    /// Stores the user's mailbox, replacing any earlier one (and its token).
+    fn upsert(
+        &self,
+        user_id: Uuid,
+        email: &str,
+        refresh_token: &Secret,
+    ) -> impl Future<Output = Result<GmailAccount, Self::Err>> + Send;
+
+    /// The user's mailbox with its refresh token, if connected.
+    fn find(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Option<StoredAccount>, Self::Err>> + Send;
+
+    /// Deletes the user's mailbox, returning its refresh token so it can be
+    /// revoked. `None` if nothing was connected.
+    fn delete(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Option<Secret>, Self::Err>> + Send;
+}
+
+/// The Gmail service.
+pub trait GmailService: Send + Sync + 'static {
+    /// Starts connecting: where to send the browser, and what to keep until
+    /// the callback.
+    fn start_connect(&self) -> Result<ConnectRequest, GmailError>;
+
+    /// Finishes connecting `user_id`'s mailbox.
+    fn complete_connect(
+        &self,
+        user_id: Uuid,
+        callback: ConnectCallback,
+    ) -> impl Future<Output = Result<GmailAccount, GmailError>> + Send;
+
+    /// The user's connected mailbox, if any.
+    fn account(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Option<GmailAccount>, GmailError>> + Send;
+
+    /// Disconnects: deletes the mailbox and its token, and revokes the
+    /// grant at Google.
+    fn disconnect(&self, user_id: Uuid) -> impl Future<Output = Result<(), GmailError>> + Send;
+}

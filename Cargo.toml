@@ -8,7 +8,11 @@ members = [
   "crates/greetings/greeting/core",
   "crates/greetings/greeting/inbound",
   "crates/greetings/greeting/outbound",
+  "crates/mail/gmail/core",
+  "crates/mail/gmail/inbound",
+  "crates/mail/gmail/outbound",
   "crates/platform/gyre_config",
+  "crates/platform/gyre_crypto",
   "crates/platform/gyre_db",
   "crates/platform/gyre_entrypoint",
   "crates/types/model_error_response",
@@ -29,12 +33,17 @@ auth_outbound = { path = "crates/accounts/auth/outbound" }
 greeting_core = { path = "crates/greetings/greeting/core" }
 greeting_inbound = { path = "crates/greetings/greeting/inbound" }
 greeting_outbound = { path = "crates/greetings/greeting/outbound" }
+gmail_core = { path = "crates/mail/gmail/core" }
+gmail_inbound = { path = "crates/mail/gmail/inbound" }
+gmail_outbound = { path = "crates/mail/gmail/outbound" }
 gyre_config = { path = "crates/platform/gyre_config" }
+gyre_crypto = { path = "crates/platform/gyre_crypto" }
 gyre_db = { path = "crates/platform/gyre_db" }
 gyre_entrypoint = { path = "crates/platform/gyre_entrypoint" }
 model_error_response = { path = "crates/types/model_error_response" }
 
 # External crates
+aes-gcm = { version = "0.11", features = ["zeroize"] }
 axum = "0.8"
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.23"
@@ -64,6 +73,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v7"] }
+zeroize = "1"
+zstd = { version = "0.14", default-features = false }
 
 [profile.release]
 lto = "thin"

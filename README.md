@@ -19,11 +19,16 @@ crates/
     inbound/    auth_inbound       /api/auth routes and cookies
     outbound/   auth_outbound      Google OAuth client, PostgreSQL user and session stores
   greetings/greeting/              example feature family
+  mail/gmail/                      connecting a user's Gmail (gmail.modify), encrypted token
+    core/                          models, ports, service (no I/O)
+    inbound/                       axum routes /api/gmail/*
+    outbound/                      Google client, encrypted PostgreSQL store
     core/       greeting_core      models, ports (traits), service; no axum or I/O
     inbound/    greeting_inbound   axum handlers: parse the request, call the service
     outbound/   greeting_outbound  implementations of the core's ports
   platform/
     gyre_config                    configuration from environment variables
+    gyre_crypto                    AES-256-GCM encryption of stored values, key rotation
     gyre_db                        PostgreSQL pool and embedded migrations (migrations/)
     gyre_entrypoint                tracing setup, serving with graceful shutdown
   types/
@@ -180,6 +185,60 @@ HttpOnly `gyre_session` cookie, valid for 30 days; the database stores only
 its SHA-256 hash. Details are in
 [crates/accounts/auth/README.md](crates/accounts/auth/README.md).
 
+## Connecting Gmail
+
+Off unless `GMAIL_ENABLED=true`. When it's on, a signed-in user can connect
+their Gmail mailbox from the home page. That's a separate step from signing
+in: sign-in still asks Google only for `openid email profile`.
+
+**What is requested:** one scope, `https://www.googleapis.com/auth/gmail.modify`.
+It lets gyres read the mailbox and change labels (trash, star, read/unread,
+move). It can't delete mail permanently or touch the mailbox's settings.
+Google shows it on its own consent screen, with offline access so gyres gets
+a refresh token.
+
+**What is stored** (`gmail_accounts`, one row per user):
+
+| Data | Protection |
+| ---- | ---------- |
+| Refresh token | Encrypted, AES-256-GCM, bound to the user and column |
+| Mailbox address | Encrypted, the same way |
+| When connected, and whether Google still accepts the token | Not encrypted |
+
+The access token is never stored. If Google grants less than `gmail.modify`,
+returns no refresh token, or a later step fails, nothing is stored and what
+Google granted is revoked.
+
+**Disconnect** (on the home page, or `DELETE /api/gmail/account`) deletes the
+row and revokes the grant at Google. Deleting the gyres user deletes the row
+too.
+
+**Setup:**
+
+1. In Google Cloud, add `gmail.modify` to the OAuth consent screen's scopes.
+   It's a restricted scope: while the app is in "Testing", only listed test
+   users can connect. Public use needs Google's verification and a CASA
+   security assessment.
+2. Add the redirect URI `<PUBLIC_URL>/api/gmail/callback` to the OAuth client,
+   for example `http://localhost:3000/api/gmail/callback`.
+3. Make the encryption key, once: `just encryption-key`. It writes
+   `~/.gyre/secrets/gyres-encryption.env` (mode 600). **Back it up:** data
+   encrypted with a lost key can't be read again. To rotate keys, see
+   `crates/platform/gyre_crypto/src/config.rs`.
+4. Set `GMAIL_ENABLED=true` in `.env` and restart.
+
+nginx rate limits `/api/gmail/connect` and `/api/gmail/callback` per visitor,
+each with its own budget, like sign-in.
+
+| Method | Path | Response |
+| ------ | ---- | -------- |
+| GET | `/api/gmail/connect` | Redirect to Google's consent page (signed in only) |
+| GET | `/api/gmail/callback` | Google returns here; redirect to `/?gmail=connected` or `/?gmail_error=…` |
+| GET | `/api/gmail/account` | `{"connected": false}` or `{"connected": true, "email", "connected_at", "needs_reconnect"}`; 401 signed out |
+| DELETE | `/api/gmail/account` | 204; 404 if nothing is connected |
+
+When Gmail is off, these routes answer 404 and the web app hides the card.
+
 ## Configuration
 
 | Variable               | Default                  | Meaning                                                  |
@@ -190,6 +249,8 @@ its SHA-256 hash. Details are in
 | `PUBLIC_URL`           | `http://localhost:<PORT>` | Address the browser uses; the OAuth redirect URI is built from it. Must be `https://` except on localhost (the service refuses to start otherwise); `https://` also turns on `Secure` cookies and HSTS |
 | `HOST`                 | `0.0.0.0`                | Address to bind                                          |
 | `PORT`                 | `3000`                   | Port to bind                                             |
+| `GMAIL_ENABLED`        | `false`                  | Let users connect Gmail (see "Connecting Gmail") |
+| `ENCRYPTION_KEY`       | required with Gmail      | 32 bytes, base64; from `~/.gyre/secrets/gyres-encryption.env` (`just encryption-key`). `ENCRYPTION_KEY_ID` and `ENCRYPTION_RETIRED_KEYS` rotate it |
 | `STATIC_DIR`           | `apps/web/dist`          | Built web app to serve                                   |
 | `RUST_LOG`             | `info`                   | Log filter, e.g. `debug` or `auth_core=debug`            |
 
