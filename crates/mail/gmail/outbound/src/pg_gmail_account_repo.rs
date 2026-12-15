@@ -85,6 +85,7 @@ impl GmailAccountRepo for PgGmailAccountRepo {
             email: email.to_owned(),
             connected_at,
             needs_reconnect,
+            wrong_account: false,
         })
     }
 
@@ -106,6 +107,7 @@ impl GmailAccountRepo for PgGmailAccountRepo {
                         .decrypt_string(&row.email_enc, &context(user_id, "email"))?,
                     connected_at: row.connected_at,
                     needs_reconnect: row.needs_reconnect,
+                    wrong_account: false,
                 },
                 refresh_token: Secret(
                     self.cipher.decrypt_string(

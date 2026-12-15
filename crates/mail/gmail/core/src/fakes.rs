@@ -108,8 +108,10 @@ impl FakeGmailOAuthClient {
 impl GmailOAuthClient for FakeGmailOAuthClient {
     type Err = FakeError;
 
-    fn authorization_url(&self, state: &str, pkce_challenge: &str) -> String {
-        format!("https://accounts.google.test/auth?state={state}&code_challenge={pkce_challenge}")
+    fn authorization_url(&self, state: &str, pkce_challenge: &str, login_hint: &str) -> String {
+        format!(
+            "https://accounts.google.test/auth?state={state}&code_challenge={pkce_challenge}&login_hint={login_hint}"
+        )
     }
 
     async fn exchange_code(
@@ -216,6 +218,7 @@ impl GmailAccountRepo for InMemoryGmailAccountRepo {
             email: email.to_owned(),
             connected_at: Utc::now(),
             needs_reconnect: false,
+            wrong_account: false,
         };
         self.accounts.lock().unwrap().insert(
             user_id,

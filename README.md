@@ -213,6 +213,13 @@ a refresh token.
 
 The access token is never stored.
 
+**Only the user's own mailbox.** Consent asks Google for the signed-in
+account (`login_hint`). If the user picks another Google account on Google's
+chooser, the callback refuses it (`/?gmail_error=wrong_account`) and stores
+nothing. That grant isn't revoked, because revoking would end that account's
+own connection to gyres. A mailbox that doesn't match the signed-in user's
+email is never read, and disconnecting it deletes it without revoking.
+
 **Reading mail:** once connected, the home page lists the mailbox, newest
 first, 25 at a time with "Load more". Each page is read **live** from Gmail and
 **nothing is stored**. gyres gets a short-lived access token from the stored

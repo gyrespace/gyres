@@ -7,6 +7,7 @@ use axum::{
 };
 use gmail_core::{
     fakes::{FakeGmailOAuthClient, FakeGrant, InMemoryGmailAccountRepo},
+    models::GmailUser,
     service::GmailServiceImpl,
 };
 use tower::ServiceExt;
@@ -16,14 +17,21 @@ use super::{GMAIL_STATE_COOKIE, GMAIL_VERIFIER_COOKIE, SessionUsers, router};
 
 /// Sessions by token.
 #[derive(Default)]
-struct FakeSessions(HashMap<String, Uuid>);
+struct FakeSessions(HashMap<String, GmailUser>);
 
 impl SessionUsers for FakeSessions {
-    async fn user_id(
+    async fn user(
         &self,
         token: &str,
-    ) -> Result<Option<Uuid>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self.0.get(token).copied())
+    ) -> Result<Option<GmailUser>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.0.get(token).cloned())
+    }
+}
+
+fn signed_in_as(email: &str) -> GmailUser {
+    GmailUser {
+        id: Uuid::now_v7(),
+        email: email.to_owned(),
     }
 }
 
@@ -32,8 +40,8 @@ const BOB: &str = "gyre_session=bob-session";
 
 fn app(grant: FakeGrant) -> Router {
     let sessions = FakeSessions(HashMap::from([
-        ("ada-session".to_owned(), Uuid::now_v7()),
-        ("bob-session".to_owned(), Uuid::now_v7()),
+        ("ada-session".to_owned(), signed_in_as("ada@gmail.test")),
+        ("bob-session".to_owned(), signed_in_as("bob@gmail.test")),
     ]));
     let service = GmailServiceImpl::new(
         FakeGmailOAuthClient::new(grant),
@@ -318,7 +326,10 @@ async fn a_strange_page_token_is_refused() {
 
 #[tokio::test]
 async fn a_revoked_grant_answers_409_so_the_user_reconnects() {
-    let sessions = FakeSessions(HashMap::from([("ada-session".to_owned(), Uuid::now_v7())]));
+    let sessions = FakeSessions(HashMap::from([(
+        "ada-session".to_owned(),
+        signed_in_as("ada@gmail.test"),
+    )]));
     let service = GmailServiceImpl::new(
         FakeGmailOAuthClient::granting("ada@gmail.test").rejecting_refresh(),
         InMemoryGmailAccountRepo::default(),
@@ -332,5 +343,33 @@ async fn a_revoked_grant_answers_409_so_the_user_reconnects() {
     assert_eq!(
         json(send(&app, "GET", "/account", &[ADA]).await).await["needs_reconnect"],
         true
+    );
+}
+
+#[tokio::test]
+async fn connecting_another_google_account_is_refused() {
+    // Ada is signed in to gyres; Google returns Mallory's mailbox.
+    let app = app(FakeGrant::Full {
+        email: "mallory@gmail.test".into(),
+    });
+    let connect = send(&app, "GET", "/connect", &[ADA]).await;
+    assert!(
+        location(&connect).contains("login_hint=ada@gmail.test"),
+        "{}",
+        location(&connect)
+    );
+
+    let (cookies, state) = start(&app, ADA).await;
+    assert_eq!(
+        location(&finish(&app, ADA, &cookies, &state).await),
+        "/?gmail_error=wrong_account"
+    );
+    assert_eq!(
+        json(send(&app, "GET", "/account", &[ADA]).await).await["connected"],
+        false
+    );
+    assert_eq!(
+        send(&app, "GET", "/messages", &[ADA]).await.status(),
+        StatusCode::NOT_FOUND
     );
 }

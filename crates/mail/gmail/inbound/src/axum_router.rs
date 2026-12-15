@@ -25,12 +25,11 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use gmail_core::{
-    models::{ConnectCallback, GmailError},
+    models::{ConnectCallback, GmailError, GmailUser},
     ports::GmailService,
 };
 use model_error_response::ErrorResponse;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 /// Cookie holding the OAuth `state` between connect and callback.
 pub const GMAIL_STATE_COOKIE: &str = "gyre_gmail_state";
@@ -44,11 +43,12 @@ const OAUTH_COOKIE_MAX_AGE_SECONDS: i64 = 600;
 /// Finds the signed-in user for a session token. Implemented by the service
 /// over the auth family, so this family doesn't depend on its internals.
 pub trait SessionUsers: Send + Sync + 'static {
-    /// The user of the session `token`, or `None` if it isn't valid.
-    fn user_id(
+    /// The user of the session `token` (their id and the address they
+    /// signed in with), or `None` if it isn't valid.
+    fn user(
         &self,
         token: &str,
-    ) -> impl Future<Output = Result<Option<Uuid>, Box<dyn std::error::Error + Send + Sync>>> + Send;
+    ) -> impl Future<Output = Result<Option<GmailUser>, Box<dyn std::error::Error + Send + Sync>>> + Send;
 }
 
 struct RouterState<S, U> {
@@ -97,6 +97,9 @@ impl IntoResponse for ApiError {
         let (status, message) = match &self {
             ApiError::NotSignedIn => (StatusCode::UNAUTHORIZED, "not signed in".to_owned()),
             ApiError::BadPageToken => (StatusCode::BAD_REQUEST, "invalid page_token".to_owned()),
+            ApiError::Gmail(GmailError::WrongMailbox) => {
+                (StatusCode::CONFLICT, GmailError::WrongMailbox.to_string())
+            }
             ApiError::Gmail(GmailError::NeedsReconnect) => {
                 (StatusCode::CONFLICT, GmailError::NeedsReconnect.to_string())
             }
@@ -132,13 +135,13 @@ impl IntoResponse for ApiError {
 async fn signed_in<S, U: SessionUsers>(
     state: &RouterState<S, U>,
     jar: &CookieJar,
-) -> Result<Option<Uuid>, GmailError> {
+) -> Result<Option<GmailUser>, GmailError> {
     let Some(cookie) = jar.get(SESSION_COOKIE) else {
         return Ok(None);
     };
     state
         .users
-        .user_id(cookie.value())
+        .user(cookie.value())
         .await
         .map_err(GmailError::Internal)
 }
@@ -152,15 +155,15 @@ async fn connect<S: GmailService, U: SessionUsers>(
     State(state): State<RouterState<S, U>>,
     jar: CookieJar,
 ) -> Response {
-    match signed_in(&state, &jar).await {
-        Ok(Some(_)) => {}
+    let user = match signed_in(&state, &jar).await {
+        Ok(Some(user)) => user,
         Ok(None) => return back_to_app("gmail_error=not_signed_in").into_response(),
         Err(error) => {
             tracing::error!(?error, "session lookup failed");
             return back_to_app("gmail_error=server_error").into_response();
         }
-    }
-    let request = match state.service.start_connect() {
+    };
+    let request = match state.service.start_connect(&user) {
         Ok(request) => request,
         Err(error) => {
             tracing::error!(?error, "starting Gmail connect failed");
@@ -202,8 +205,8 @@ async fn callback<S: GmailService, U: SessionUsers>(
         .add(removal_cookie(GMAIL_STATE_COOKIE))
         .add(removal_cookie(GMAIL_VERIFIER_COOKIE));
 
-    let user_id = match signed_in(&state, &jar).await {
-        Ok(Some(user_id)) => user_id,
+    let user = match signed_in(&state, &jar).await {
+        Ok(Some(user)) => user,
         Ok(None) => {
             tracing::info!(
                 has_session_cookie = jar.get(SESSION_COOKIE).is_some(),
@@ -247,9 +250,10 @@ async fn callback<S: GmailService, U: SessionUsers>(
         issued_state,
         pkce_verifier,
     };
-    let outcome = match state.service.complete_connect(user_id, callback).await {
+    let outcome = match state.service.complete_connect(&user, callback).await {
         Ok(_) => "gmail=connected",
         Err(error) => match error {
+            GmailError::WrongMailbox => "gmail_error=wrong_account",
             GmailError::InvalidState => {
                 tracing::info!("Gmail callback state didn't match the one issued");
                 "gmail_error=invalid_state"
@@ -281,13 +285,13 @@ async fn account<S: GmailService, U: SessionUsers>(
     State(state): State<RouterState<S, U>>,
     jar: CookieJar,
 ) -> Result<Json<AccountResponse>, ApiError> {
-    let user_id = signed_in(&state, &jar)
+    let user = signed_in(&state, &jar)
         .await
         .map_err(ApiError::Gmail)?
         .ok_or(ApiError::NotSignedIn)?;
     let account = state
         .service
-        .account(user_id)
+        .account(&user)
         .await
         .map_err(ApiError::Gmail)?;
     Ok(Json(AccountResponse {
@@ -316,7 +320,7 @@ async fn messages<S: GmailService, U: SessionUsers>(
     Query(query): Query<MessagesQuery>,
     jar: CookieJar,
 ) -> Result<Json<gmail_core::models::MessagePage>, ApiError> {
-    let user_id = signed_in(&state, &jar)
+    let user = signed_in(&state, &jar)
         .await
         .map_err(ApiError::Gmail)?
         .ok_or(ApiError::NotSignedIn)?;
@@ -329,7 +333,7 @@ async fn messages<S: GmailService, U: SessionUsers>(
     }
     let page = state
         .service
-        .list_messages(user_id, query.page_token)
+        .list_messages(&user, query.page_token)
         .await
         .map_err(ApiError::Gmail)?;
     Ok(Json(page))
@@ -339,13 +343,13 @@ async fn disconnect<S: GmailService, U: SessionUsers>(
     State(state): State<RouterState<S, U>>,
     jar: CookieJar,
 ) -> Result<StatusCode, ApiError> {
-    let user_id = signed_in(&state, &jar)
+    let user = signed_in(&state, &jar)
         .await
         .map_err(ApiError::Gmail)?
         .ok_or(ApiError::NotSignedIn)?;
     state
         .service
-        .disconnect(user_id)
+        .disconnect(&user)
         .await
         .map_err(ApiError::Gmail)?;
     Ok(StatusCode::NO_CONTENT)

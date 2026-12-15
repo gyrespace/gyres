@@ -165,12 +165,16 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
 struct AuthSessions<S>(Arc<S>);
 
 impl<S: AuthService> SessionUsers for AuthSessions<S> {
-    async fn user_id(
+    async fn user(
         &self,
         token: &str,
-    ) -> Result<Option<uuid::Uuid>, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<Option<gmail_core::models::GmailUser>, Box<dyn std::error::Error + Send + Sync>>
+    {
         match self.0.current_user(&SessionToken(token.to_owned())).await {
-            Ok(user) => Ok(Some(user.id.0)),
+            Ok(user) => Ok(Some(gmail_core::models::GmailUser {
+                id: user.id.0,
+                email: user.email,
+            })),
             Err(AuthError::Unauthenticated) => Ok(None),
             Err(error) => Err(Box::new(error)),
         }

@@ -5,8 +5,8 @@ use std::future::Future;
 use uuid::Uuid;
 
 use crate::models::{
-    ConnectCallback, ConnectRequest, GmailAccount, GmailError, GrantedTokens, MessagePage, Secret,
-    StoredAccount,
+    ConnectCallback, ConnectRequest, GmailAccount, GmailError, GmailUser, GrantedTokens,
+    MessagePage, Secret, StoredAccount,
 };
 
 /// Google's OAuth endpoints and Gmail's profile endpoint, for connecting.
@@ -15,8 +15,8 @@ pub trait GmailOAuthClient: Send + Sync + 'static {
     type Err: std::error::Error + Send + Sync + 'static;
 
     /// Google's consent page URL, asking for `gmail.modify` with offline
-    /// access.
-    fn authorization_url(&self, state: &str, pkce_challenge: &str) -> String;
+    /// access, for the account `login_hint` (the user's own address).
+    fn authorization_url(&self, state: &str, pkce_challenge: &str, login_hint: &str) -> String;
 
     /// Exchanges an authorization code for tokens.
     fn exchange_code(
@@ -87,32 +87,34 @@ pub trait GmailAccountRepo: Send + Sync + 'static {
 
 /// The Gmail service.
 pub trait GmailService: Send + Sync + 'static {
-    /// Starts connecting: where to send the browser, and what to keep until
-    /// the callback.
-    fn start_connect(&self) -> Result<ConnectRequest, GmailError>;
+    /// Starts connecting `user`'s own mailbox: where to send the browser,
+    /// and what to keep until the callback.
+    fn start_connect(&self, user: &GmailUser) -> Result<ConnectRequest, GmailError>;
 
-    /// Finishes connecting `user_id`'s mailbox.
+    /// Finishes connecting `user`'s mailbox. Refused, and nothing stored,
+    /// if the mailbox Google returns isn't the user's own account.
     fn complete_connect(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
         callback: ConnectCallback,
     ) -> impl Future<Output = Result<GmailAccount, GmailError>> + Send;
 
     /// The user's connected mailbox, if any.
     fn account(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
     ) -> impl Future<Output = Result<Option<GmailAccount>, GmailError>> + Send;
 
     /// Disconnects: deletes the mailbox and its token, and revokes the
-    /// grant at Google.
-    fn disconnect(&self, user_id: Uuid) -> impl Future<Output = Result<(), GmailError>> + Send;
+    /// grant at Google (unless the mailbox isn't the user's own: that grant
+    /// belongs to its owner).
+    fn disconnect(&self, user: &GmailUser) -> impl Future<Output = Result<(), GmailError>> + Send;
 
-    /// One page of the user's mailbox, read live from Gmail; nothing is
+    /// One page of the user's own mailbox, read live from Gmail; nothing is
     /// stored.
     fn list_messages(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
         page_token: Option<String>,
     ) -> impl Future<Output = Result<MessagePage, GmailError>> + Send;
 }

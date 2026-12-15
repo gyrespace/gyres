@@ -5,12 +5,11 @@ mod test;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::{
     models::{
-        ConnectCallback, ConnectRequest, GMAIL_MODIFY_SCOPE, GmailAccount, GmailError, MessagePage,
-        PAGE_SIZE, Secret,
+        ConnectCallback, ConnectRequest, GMAIL_MODIFY_SCOPE, GmailAccount, GmailError, GmailUser,
+        MessagePage, PAGE_SIZE, Secret,
     },
     ports::{GmailAccountRepo, GmailOAuthClient, GmailService},
 };
@@ -39,22 +38,25 @@ impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailServiceImpl<G, R> {
 }
 
 impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailService for GmailServiceImpl<G, R> {
-    fn start_connect(&self) -> Result<ConnectRequest, GmailError> {
+    fn start_connect(&self, user: &GmailUser) -> Result<ConnectRequest, GmailError> {
         let state = random_token()?;
         let pkce_verifier = random_token()?;
         let pkce_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(pkce_verifier.as_bytes()));
 
         Ok(ConnectRequest {
-            url: self.google.authorization_url(&state, &pkce_challenge),
+            // Google pre-selects the user's own account on its chooser.
+            url: self
+                .google
+                .authorization_url(&state, &pkce_challenge, &user.email),
             state,
             pkce_verifier,
         })
     }
 
-    #[tracing::instrument(skip_all, fields(user.id = %user_id))]
+    #[tracing::instrument(skip_all, fields(user.id = %user.id))]
     async fn complete_connect(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
         callback: ConnectCallback,
     ) -> Result<GmailAccount, GmailError> {
         // CSRF: this callback must answer a connect this browser started.
@@ -92,9 +94,18 @@ impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailService for GmailServiceImpl
             }
         };
 
+        // Only the user's own mailbox. Another account (picked on Google's
+        // chooser) is dropped unstored but not revoked: revoking ends that
+        // Google account's whole grant to gyres, which may be its owner's
+        // own connection.
+        if !user.owns(&email) {
+            tracing::warn!("Gmail connect chose a mailbox other than the user's own; not stored");
+            return Err(GmailError::WrongMailbox);
+        }
+
         // Reconnecting replaces the stored token. The old one isn't revoked:
         // with the same client, that could end the new grant too.
-        match self.accounts.upsert(user_id, &email, &refresh_token).await {
+        match self.accounts.upsert(user.id, &email, &refresh_token).await {
             Ok(account) => {
                 tracing::info!("Gmail connected");
                 Ok(account)
@@ -106,40 +117,52 @@ impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailService for GmailServiceImpl
         }
     }
 
-    async fn account(&self, user_id: Uuid) -> Result<Option<GmailAccount>, GmailError> {
+    async fn account(&self, user: &GmailUser) -> Result<Option<GmailAccount>, GmailError> {
         Ok(self
             .accounts
-            .find(user_id)
+            .find(user.id)
             .await
             .map_err(GmailError::internal)?
-            .map(|stored| stored.account))
+            .map(|stored| GmailAccount {
+                wrong_account: !user.owns(&stored.account.email),
+                ..stored.account
+            }))
     }
 
-    #[tracing::instrument(skip_all, fields(user.id = %user_id))]
-    async fn disconnect(&self, user_id: Uuid) -> Result<(), GmailError> {
+    #[tracing::instrument(skip_all, fields(user.id = %user.id))]
+    async fn disconnect(&self, user: &GmailUser) -> Result<(), GmailError> {
+        let owns = match self
+            .accounts
+            .find(user.id)
+            .await
+            .map_err(GmailError::internal)?
+        {
+            Some(stored) => user.owns(&stored.account.email),
+            None => return Err(GmailError::NotConnected),
+        };
         // Delete first: the user asked for their data to go, and that must
-        // not wait on Google. Then revoke.
+        // not wait on Google. Then revoke, but only the user's own grant:
+        // another account's belongs to its owner.
         let token = self
             .accounts
-            .delete(user_id)
+            .delete(user.id)
             .await
             .map_err(GmailError::internal)?;
         match token {
-            Some(token) => {
-                self.revoke(&token, "disconnect").await;
-                tracing::info!("Gmail disconnected");
-                Ok(())
-            }
-            None => Err(GmailError::NotConnected),
+            Some(token) if owns => self.revoke(&token, "disconnect").await,
+            Some(_) => tracing::info!("disconnected another account's mailbox; not revoked"),
+            None => return Err(GmailError::NotConnected),
         }
+        tracing::info!("Gmail disconnected");
+        Ok(())
     }
 
     async fn list_messages(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
         page_token: Option<String>,
     ) -> Result<MessagePage, GmailError> {
-        self.read_page(user_id, page_token).await
+        self.read_page(user, page_token).await
     }
 }
 
@@ -149,15 +172,21 @@ impl<G: GmailOAuthClient, R: GmailAccountRepo> GmailServiceImpl<G, R> {
     /// accepts is recorded, so the user is asked to connect again.
     async fn read_page(
         &self,
-        user_id: Uuid,
+        user: &GmailUser,
         page_token: Option<String>,
     ) -> Result<MessagePage, GmailError> {
+        let user_id = user.id;
         let stored = self
             .accounts
             .find(user_id)
             .await
             .map_err(GmailError::internal)?
             .ok_or(GmailError::NotConnected)?;
+        // Never read a mailbox that isn't the user's own, even one stored
+        // before this was checked.
+        if !user.owns(&stored.account.email) {
+            return Err(GmailError::WrongMailbox);
+        }
         if stored.account.needs_reconnect {
             return Err(GmailError::NeedsReconnect);
         }
