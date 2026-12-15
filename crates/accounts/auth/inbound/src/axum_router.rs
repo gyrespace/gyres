@@ -36,10 +36,6 @@ pub const OAUTH_STATE_COOKIE: &str = "gyre_oauth_state";
 /// Cookie holding the PKCE verifier between start and callback.
 pub const OAUTH_VERIFIER_COOKIE: &str = "gyre_oauth_verifier";
 
-/// Cookie holding what to do right after signing in: `gmail` (continue to
-/// connecting Gmail) is the only value.
-pub const AFTER_SIGN_IN_COOKIE: &str = "gyre_after_sign_in";
-
 /// Path the OAuth cookies are sent to: only the callback needs them.
 const OAUTH_COOKIE_PATH: &str = "/api/auth/google";
 /// How long a sign-in may take at Google before the callback is refused.
@@ -78,7 +74,7 @@ pub struct AuthRouterState<S> {
     /// Whether cookies get the `Secure` attribute. True whenever gyre is
     /// served over HTTPS.
     pub secure_cookies: bool,
-    /// Where `?then=gmail` continues after signing in (the Gmail connect
+    /// Where a new account continues after signing up (the Gmail connect
     /// route), or `None` when this server doesn't offer Gmail.
     pub gmail_connect_path: Option<&'static str>,
 }
@@ -94,8 +90,8 @@ impl<S> Clone for AuthRouterState<S> {
     }
 }
 
-/// The auth routes, with their state applied. `gmail_connect_path` lets
-/// sign-up continue straight to connecting Gmail (`?then=gmail`).
+/// The auth routes, with their state applied. With `gmail_connect_path`,
+/// signing up continues straight to Google's Gmail consent.
 pub fn router<S: AuthService>(
     service: Arc<S>,
     secure_cookies: bool,
