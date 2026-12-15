@@ -4,7 +4,11 @@
 
 use std::{path::Path, sync::Arc};
 
-use auth_core::service::{AuthServiceImpl, DEFAULT_SESSION_TTL};
+use auth_core::{
+    models::{AuthError, SessionToken},
+    ports::AuthService,
+    service::{AuthServiceImpl, DEFAULT_SESSION_TTL},
+};
 use auth_outbound::{
     google_oauth_client::GoogleOAuthHttpClient, pg_session_repo::PgSessionRepo,
     pg_user_repo::PgUserRepo,
@@ -13,6 +17,11 @@ use axum::{
     Json, Router,
     http::{HeaderName, HeaderValue, StatusCode, header},
     routing::get,
+};
+use gmail_core::service::GmailServiceImpl;
+use gmail_inbound::axum_router::SessionUsers;
+use gmail_outbound::{
+    google_gmail_client::GoogleGmailClient, pg_gmail_account_repo::PgGmailAccountRepo,
 };
 use greeting_core::service::GreetingServiceImpl;
 use greeting_outbound::static_template_repo::StaticGreetingTemplateRepo;
@@ -99,15 +108,37 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
         config.google.client_secret.clone(),
         format!("{}/api/auth/google/callback", config.public_url),
     )?;
-    let auth_service = AuthServiceImpl::new(
+    let auth_service = Arc::new(AuthServiceImpl::new(
         google,
         PgUserRepo::new(pool.clone()),
-        PgSessionRepo::new(pool),
+        PgSessionRepo::new(pool.clone()),
         DEFAULT_SESSION_TTL,
-    );
+    ));
     let secure_cookies = config.public_url.starts_with("https://");
 
-    Ok(Router::new()
+    let mut router = Router::new();
+    if config.gmail_enabled {
+        // Only now: without Gmail, nothing is encrypted and no key is needed.
+        let cipher = gyre_crypto::CryptoConfig::from_env()?.cipher();
+        let gmail_google = GoogleGmailClient::new(
+            config.google.client_id.clone(),
+            config.google.client_secret.clone(),
+            format!("{}/api/gmail/callback", config.public_url),
+        )?;
+        let gmail_service =
+            GmailServiceImpl::new(gmail_google, PgGmailAccountRepo::new(pool, cipher));
+        router = router.nest(
+            "/gmail",
+            gmail_inbound::axum_router::router(
+                Arc::new(gmail_service),
+                Arc::new(AuthSessions(Arc::clone(&auth_service))),
+                secure_cookies,
+            ),
+        );
+        tracing::info!("Gmail connect is on");
+    }
+
+    Ok(router
         .route("/health", get(health))
         .nest(
             "/greetings",
@@ -115,7 +146,11 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
         )
         .nest(
             "/auth",
-            auth_inbound::axum_router::router(Arc::new(auth_service), secure_cookies),
+            auth_inbound::axum_router::router(
+                auth_service,
+                secure_cookies,
+                config.gmail_enabled.then_some("/api/gmail/connect"),
+            ),
         )
         // Unknown API paths get a JSON 404 rather than the web app.
         .fallback(|| async {
@@ -124,6 +159,26 @@ fn api(config: &Config, pool: PgPool) -> Result<Router, Box<dyn std::error::Erro
             };
             (StatusCode::NOT_FOUND, Json(body))
         }))
+}
+
+/// Lets the Gmail routes find the signed-in user through the auth service.
+struct AuthSessions<S>(Arc<S>);
+
+impl<S: AuthService> SessionUsers for AuthSessions<S> {
+    async fn user(
+        &self,
+        token: &str,
+    ) -> Result<Option<gmail_core::models::GmailUser>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        match self.0.current_user(&SessionToken(token.to_owned())).await {
+            Ok(user) => Ok(Some(gmail_core::models::GmailUser {
+                id: user.id.0,
+                email: user.email,
+            })),
+            Err(AuthError::Unauthenticated) => Ok(None),
+            Err(error) => Err(Box::new(error)),
+        }
+    }
 }
 
 /// The built SolidJS app. Unknown paths get `index.html` so client-side

@@ -1,6 +1,7 @@
 import { createResource, createSignal, Match, Show, Switch } from "solid-js";
 
-import { fetchCurrentUser, fetchGreeting, GOOGLE_SIGN_IN_URL, signOut } from "./api";
+import { fetchCurrentUser, fetchGreeting, gmailAvailable, GOOGLE_SIGN_IN_URL, signOut } from "./api";
+import GmailCard, { takeGmailNotice } from "./GmailCard";
 
 /** Messages for the `auth_error` the sign-in callback redirects with. */
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
@@ -26,6 +27,8 @@ function takeAuthError(): string | null {
 
 export default function App() {
   const authError = takeAuthError();
+  const gmailNotice = takeGmailNotice();
+  const [offersGmail] = createResource(gmailAvailable);
   const [user, { refetch: refetchUser }] = createResource(fetchCurrentUser);
 
   const handleSignOut = async () => {
@@ -69,10 +72,22 @@ export default function App() {
               <GoogleLogo />
               Sign up with Google
             </a>
+            <Show when={offersGmail()}>
+              <p class="hint gmail-note">
+                Signing up also imports your Gmail: after you sign in, Google will ask you to let gyres read
+                your mail and change its labels (trash, star, read or unread). gyres never deletes mail
+                permanently or sends mail. You can decline on Google's screen and still use gyres, or
+                disconnect any time.
+              </p>
+            </Show>
             <p class="hint">Already have an account? The same button signs you in.</p>
           </Match>
         </Switch>
       </section>
+
+      <Show when={user()}>
+        <GmailCard notice={gmailNotice} />
+      </Show>
 
       <Greeter />
     </main>

@@ -74,6 +74,9 @@ pub struct AuthRouterState<S> {
     /// Whether cookies get the `Secure` attribute. True whenever gyre is
     /// served over HTTPS.
     pub secure_cookies: bool,
+    /// Where a new account continues after signing up (the Gmail connect
+    /// route), or `None` when this server doesn't offer Gmail.
+    pub gmail_connect_path: Option<&'static str>,
 }
 
 // Derived `Clone` would require `S: Clone`; only the `Arc` is cloned.
@@ -82,12 +85,18 @@ impl<S> Clone for AuthRouterState<S> {
         Self {
             service: Arc::clone(&self.service),
             secure_cookies: self.secure_cookies,
+            gmail_connect_path: self.gmail_connect_path,
         }
     }
 }
 
-/// The auth routes, with their state applied.
-pub fn router<S: AuthService>(service: Arc<S>, secure_cookies: bool) -> Router {
+/// The auth routes, with their state applied. With `gmail_connect_path`,
+/// signing up continues straight to Google's Gmail consent.
+pub fn router<S: AuthService>(
+    service: Arc<S>,
+    secure_cookies: bool,
+    gmail_connect_path: Option<&'static str>,
+) -> Router {
     Router::new()
         .route("/google/start", get(google_start::handler::<S>))
         .route("/google/callback", get(google_callback::handler::<S>))
@@ -96,6 +105,7 @@ pub fn router<S: AuthService>(service: Arc<S>, secure_cookies: bool) -> Router {
         .with_state(AuthRouterState {
             service,
             secure_cookies,
+            gmail_connect_path,
         })
 }
 

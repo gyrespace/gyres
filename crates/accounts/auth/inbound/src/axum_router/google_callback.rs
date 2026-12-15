@@ -27,9 +27,10 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-/// Finishes the sign-in and redirects to the web app: to `/` when signed
-/// in, or to `/?auth_error=<reason>` otherwise. This is a browser
-/// navigation, so errors are redirects rather than JSON.
+/// Finishes the sign-in and redirects: a new account straight on to
+/// connecting Gmail (when this server offers it), anyone else to `/`; to
+/// `/?auth_error=<reason>` when it fails. This is a browser navigation, so
+/// errors are redirects rather than JSON.
 #[tracing::instrument(skip_all)]
 pub async fn handler<S: AuthService>(
     State(state): State<AuthRouterState<S>>,
@@ -72,7 +73,15 @@ pub async fn handler<S: AuthService>(
                 max_age,
                 state.secure_cookies,
             );
-            (jar.add(session_cookie), Redirect::to("/"))
+            // Signing up asks for Gmail too: a new account goes straight on
+            // to Google's Gmail consent (a separate grant, which the user may
+            // decline), now that the session exists. Returning users land on
+            // the app.
+            let landing = match state.gmail_connect_path {
+                Some(gmail_connect) if signed_in.is_new_user => gmail_connect,
+                _ => "/",
+            };
+            (jar.add(session_cookie), Redirect::to(landing))
         }
         Err(error) => (jar, error_redirect(error_reason(&error))),
     }

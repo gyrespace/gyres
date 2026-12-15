@@ -45,12 +45,19 @@ services:
       # The address the browser uses (nginx's). Must match the redirect URI
       # registered in Google Cloud: <PUBLIC_URL>/api/auth/google/callback
       PUBLIC_URL: http://localhost:${GYRE_HOST_PORT:-8080}
-    # Google OAuth credentials, kept outside the repo so they can't be
-    # committed or copied into the image. Don't also set them under
-    # `environment`: that would override this file.
+      # Let users connect Gmail (gmail.modify). Needs gyres-encryption.env
+      # and <PUBLIC_URL>/api/gmail/callback registered in Google Cloud.
+      GMAIL_ENABLED: ${GMAIL_ENABLED:-false}
+    # Secrets, kept outside the repo so they can't be committed or copied
+    # into the image. Don't also set them under `environment`: that would
+    # override these files.
     env_file:
       - path: ${GYRE_SECRETS_DIR:-${HOME}/.gyre/secrets}/google.env
         required: true
+      # ENCRYPTION_KEY for Gmail data (`just encryption-key`). Only read
+      # when GMAIL_ENABLED is on.
+      - path: ${GYRE_SECRETS_DIR:-${HOME}/.gyre/secrets}/gyres-encryption.env
+        required: false
     depends_on:
       db:
         condition: service_healthy
